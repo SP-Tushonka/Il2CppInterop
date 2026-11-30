@@ -2,6 +2,7 @@
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
+using Iced.Intel;
 using Il2CppInterop.Common;
 using Il2CppInterop.Common.XrefScans;
 using Il2CppInterop.Runtime.Runtime;
@@ -21,9 +22,9 @@ namespace Il2CppInterop.Runtime.Injection.Hooks
 
         private Il2CppClass* Hook(int index)
         {
-            if (InjectorHelpers.s_InjectedClasses.TryGetValue(index, out IntPtr classPtr))
+            if (InjectorHelpers.s_InjectedIndices.TryGetValue(index, out IntPtr classPtr))
                 return (Il2CppClass*)classPtr;
-            if (InjectorHelpers.s_InjectedIndices.TryGetValue(index, out classPtr))
+            if (InjectorHelpers.s_InjectedClasses.TryGetValue(index, out classPtr))
                 return (Il2CppClass*)classPtr;
 
             return Original(index);
@@ -32,6 +33,12 @@ namespace Il2CppInterop.Runtime.Injection.Hooks
         private readonly Lock _layoutLock = new();
         private long _typeDefStart;
         private long _typeDefStride;
+        private IntPtr _tableGlobal;
+        private IntPtr _table;
+        private IntPtr* _slots;
+        private int _slotsUsed = SlotsPerBlock;
+        private const int SlotBlockSize = 0x10000;
+        private const int SlotsPerBlock = SlotBlockSize / 8;
 
         // On v29 an Il2CppType holds a typedef pointer, and callers inline (pointer - start) / stride
         // before calling this routine. Typedefs 0 and 1 give the start and stride.
@@ -55,6 +62,14 @@ namespace Il2CppInterop.Runtime.Injection.Hooks
                                 _typeDefStart = a;
                                 _typeDefStride = b - a;
                             }
+
+                            // Original(0) and Original(1) just filled the table's first two slots
+                            var table = _tableGlobal == IntPtr.Zero ? IntPtr.Zero : *(IntPtr*)_tableGlobal;
+                            if (table != IntPtr.Zero && ((Il2CppClass**)table)[0] == first && ((Il2CppClass**)table)[1] == second)
+                                _table = table;
+                            else if (_tableGlobal != IntPtr.Zero || OperatingSystem.IsWindows())
+                                Logger.Instance.LogWarning("The class table of {MethodName} was not found, the runtime may crash formatting the names of injected types",
+                                    TargetMethodName);
                         }
                     }
                 }
@@ -64,6 +79,94 @@ namespace Il2CppInterop.Runtime.Injection.Hooks
                 return stride > 0;
             }
         }
+
+        // Some callers inline this routine's table read, so on v29 an injected class needs a typedef pointer that decodes
+        // to an index whose table slot holds the class. The table is allocated once and never moves, and the index is
+        // 32 bit, so a slot within 16 GB of it is reachable.
+        internal bool TryCreateSlotToken(IntPtr classPointer, out long token)
+        {
+            token = 0;
+            if (!TryGetTypeDefLayout(out long start, out long stride))
+                return false;
+
+            lock (_layoutLock)
+            {
+                if (_table == IntPtr.Zero)
+                    return false;
+
+                if (_slotsUsed == SlotsPerBlock)
+                {
+                    _slots = (IntPtr*)AllocateNear(_table);
+                    if (_slots == null)
+                    {
+                        _table = IntPtr.Zero;
+                        Logger.Instance.LogWarning("No memory was found near the class table, the runtime may crash formatting the names of injected types");
+                        return false;
+                    }
+                    _slotsUsed = 0;
+                }
+
+                var slot = _slots + _slotsUsed++;
+                // Written before the token is published, since a reader that finds the slot empty reads the typedef
+                *slot = classPointer;
+                long index = ((long)slot - (long)_table) / IntPtr.Size;
+                InjectorHelpers.s_InjectedIndices[(int)index] = classPointer;
+                token = start + index * stride;
+                return true;
+            }
+        }
+
+        private static IntPtr AllocateNear(IntPtr target)
+        {
+            var anchor = (long)target & ~(long)(SlotBlockSize - 1);
+            // A margin under the 16 GB an int32 index reaches
+            for (long distance = SlotBlockSize; distance < 0x300000000; distance += SlotBlockSize)
+            {
+                foreach (var candidate in new[] { anchor - distance, anchor + distance })
+                {
+                    var block = VirtualAlloc((IntPtr)candidate, SlotBlockSize, MemCommitReserve, PageReadWrite);
+                    if (block != IntPtr.Zero)
+                        return block;
+                }
+            }
+
+            return IntPtr.Zero;
+        }
+
+        // The routine loads the table with mov reg, [rip+x] and indexes it with [reg+index*8]
+        private static IntPtr FindTableGlobal(IntPtr code)
+        {
+            var decoder = Decoder.Create(64, new IL2CPP.UnmanagedCodeReader((byte*)code, 128));
+            decoder.IP = (ulong)code;
+            var tableRegister = Register.None;
+            ulong global = 0;
+            while (decoder.LastError == DecoderError.None)
+            {
+                decoder.Decode(out var instruction);
+                if (decoder.LastError != DecoderError.None || instruction.FlowControl == FlowControl.Return ||
+                    instruction.Mnemonic == Mnemonic.Int3)
+                    break;
+
+                if (tableRegister != Register.None && instruction.OpCount == 2 && instruction.Op1Kind == OpKind.Memory &&
+                    instruction.MemoryBase == tableRegister && instruction.MemoryIndexScale == 8)
+                    return (IntPtr)global;
+
+                if (instruction.Mnemonic == Mnemonic.Mov && instruction.Op0Kind == OpKind.Register &&
+                    instruction.Op0Register.GetSize() == 8 && instruction.Op1Kind == OpKind.Memory && instruction.IsIPRelativeMemoryOperand)
+                {
+                    tableRegister = instruction.Op0Register;
+                    global = instruction.IPRelativeMemoryAddress;
+                }
+            }
+
+            return IntPtr.Zero;
+        }
+
+        private const uint MemCommitReserve = 0x3000;
+        private const uint PageReadWrite = 0x04;
+
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr VirtualAlloc(IntPtr address, nuint size, uint allocationType, uint protect);
 
         private IntPtr FindGetTypeInfoFromTypeDefinitionIndex(bool forceICallMethod = false)
         {
@@ -155,7 +258,12 @@ namespace Il2CppInterop.Runtime.Injection.Hooks
 
         public override IntPtr FindTargetMethod()
         {
-            return FindGetTypeInfoFromTypeDefinitionIndex();
+            var method = FindGetTypeInfoFromTypeDefinitionIndex();
+            // Read before the detour overwrites the entry
+            if (method != IntPtr.Zero && UnityVersionHandler.IsMetadataV29OrHigher && OperatingSystem.IsWindows() &&
+                RuntimeInformation.ProcessArchitecture == Architecture.X64)
+                _tableGlobal = FindTableGlobal(method);
+            return method;
         }
     }
 }

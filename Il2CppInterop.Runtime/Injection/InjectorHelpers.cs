@@ -84,12 +84,15 @@ namespace Il2CppInterop.Runtime.Injection
 
         internal static long CreateClassToken(IntPtr classPointer)
         {
-            long newToken = Interlocked.Decrement(ref s_LastInjectedToken);
-            // Tokens one stride apart decode to distinct indices on the inlined typedef pointer path.
-            if (GetTypeInfoFromTypeDefinitionIndexHook.TryGetTypeDefLayout(out long start, out long stride))
+            if (!GetTypeInfoFromTypeDefinitionIndexHook.TryCreateSlotToken(classPointer, out long newToken))
             {
-                newToken *= stride;
-                s_InjectedIndices[(int)((newToken - start) / stride)] = classPointer;
+                newToken = Interlocked.Decrement(ref s_LastInjectedToken);
+                // Tokens one stride apart decode to distinct indices on the inlined typedef pointer path.
+                if (GetTypeInfoFromTypeDefinitionIndexHook.TryGetTypeDefLayout(out long start, out long stride))
+                {
+                    newToken *= stride;
+                    s_InjectedIndices[(int)((newToken - start) / stride)] = classPointer;
+                }
             }
             s_InjectedClasses[newToken] = classPointer;
             return newToken;

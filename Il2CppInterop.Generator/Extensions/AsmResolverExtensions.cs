@@ -89,6 +89,16 @@ internal static class AsmResolverExtensions
         return parameter;
     }
 
+    // mcs throws on HasDefault without a constant and rejects the whole declaring type
+    public static void CopyDefaultValue(this ParameterDefinition target, ParameterDefinition? source)
+    {
+        var constant = source?.Constant;
+        if (constant != null)
+            target.Constant = new Constant(constant.Type, constant.Value);
+        else
+            target.Attributes &= ~ParameterAttributes.HasDefault;
+    }
+
     public static Parameter AddParameter(this MethodDefinition method, TypeSignature parameterSignature)
     {
         method.Signature!.ParameterTypes.Add(parameterSignature);

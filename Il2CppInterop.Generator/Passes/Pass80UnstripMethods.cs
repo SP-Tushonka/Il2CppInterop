@@ -77,7 +77,8 @@ public static class Pass80UnstripMethods
                             break;
                         }
 
-                        newMethod.AddParameter(convertedType, unityMethodParameter.Name, unityMethodParameter.Definition?.Attributes ?? default);
+                        newMethod.AddParameter(convertedType, unityMethodParameter.Name, unityMethodParameter.Definition?.Attributes ?? default)
+                            .Definition!.CopyDefaultValue(unityMethodParameter.Definition);
                     }
 
                     if (hadBadParameter)

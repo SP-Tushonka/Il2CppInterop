@@ -180,6 +180,7 @@ public class RewriteGlobalContext : IDisposable
                 }
 
                 var parameter = paramsMethod.AddParameter(convertedType, originalParameter.Name, originalParameter.Definition?.Attributes ?? default);
+                parameter.Definition!.CopyDefaultValue(originalParameter.Definition);
 
                 if (isParams)
                     parameter.Definition!.CustomAttributes.Add(new CustomAttribute(newMethod.DeclaringModule!.ParamArrayAttributeCtor()));

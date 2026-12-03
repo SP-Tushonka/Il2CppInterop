@@ -41,7 +41,7 @@ public static class UnstripGenerator
                     ? convertedParameter.ParameterType
                     : imports.Module.IntPtr(),
                 convertedParameter.Name,
-                convertedParameter.Definition!.Attributes & ~ParameterAttributes.Optional);
+                convertedParameter.Definition!.Attributes & ~(ParameterAttributes.Optional | ParameterAttributes.HasDefault));
 
         return delegateType;
     }

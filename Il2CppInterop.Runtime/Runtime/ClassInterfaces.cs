@@ -59,11 +59,13 @@ public static unsafe class ClassInterfaces
     {
         var interfaceCount = baseClass.InterfaceCount + declared.Count;
         klass.InterfaceCount = (ushort)interfaceCount;
-        klass.ImplementedInterfaces = (Il2CppClass**)Marshal.AllocHGlobal(interfaceCount * IntPtr.Size);
+        // Array class setup reads the first entry before checking the count and stops on null
+        klass.ImplementedInterfaces = (Il2CppClass**)Marshal.AllocHGlobal((interfaceCount + 1) * IntPtr.Size);
         for (var i = 0; i < baseClass.InterfaceCount; i++)
             klass.ImplementedInterfaces[i] = baseClass.ImplementedInterfaces[i];
         for (var i = 0; i < declared.Count; i++)
             klass.ImplementedInterfaces[baseClass.InterfaceCount + i] = declared[i].ClassPointer;
+        klass.ImplementedInterfaces[interfaceCount] = null;
 
         var offsetsCount = baseClass.InterfaceOffsetsCount + declared.Count;
         klass.InterfaceOffsetsCount = (ushort)offsetsCount;

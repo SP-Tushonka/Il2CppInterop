@@ -22,7 +22,7 @@ public static class Pass79UnstripTypes
             if (processedAssembly == null)
             {
                 var newAssembly = new AssemblyDefinition(unityAssembly.Name, unityAssembly.Version);
-                newAssembly.Modules.Add(new ModuleDefinition(unityAssembly.ManifestModule!.Name));
+                newAssembly.Modules.Add(new InteropModuleDefinition(unityAssembly.ManifestModule!.Name));
                 context.RuntimeContext.AddAssembly(newAssembly);
                 var newContext = new AssemblyRewriteContext(context, unityAssembly,
                     newAssembly);
@@ -80,9 +80,14 @@ public static class Pass79UnstripTypes
         if (processedType == null && !unityType.IsEnum && !HasNonBlittableFields(unityType) &&
             !unityType.HasGenericParameters()) // restore all types even if it would be not entirely correct
         {
+            var baseType = ResolveBaseType(processedAssembly.GlobalContext, unityType, imports);
+
+            // Overrides are rebuilt with il2cpp types, so abstract members of a CLR base like Stream.Seek stay unimplemented
+            if (BclReferenceImporter.HasAbstractMembers(baseType))
+                return;
+
             typesUnstripped++;
-            var clonedType = new TypeDefinition(unityType.Namespace, convertedTypeName, ForcePublic(unityType.Attributes),
-                ResolveBaseType(processedAssembly.GlobalContext, unityType, imports));
+            var clonedType = new TypeDefinition(unityType.Namespace, convertedTypeName, ForcePublic(unityType.Attributes), baseType);
             if (enclosingNewType == null)
             {
                 newModule.TopLevelTypes.Add(clonedType);

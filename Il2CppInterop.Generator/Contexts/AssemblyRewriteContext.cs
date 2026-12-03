@@ -56,6 +56,17 @@ public class AssemblyRewriteContext
         myNameTypeMap[(context.OriginalType ?? context.NewType).FullName] = context;
     }
 
+    public void UnregisterTypeRewrite(TypeDefinition newType)
+    {
+        if (!myNewTypeMap.TryGetValue(newType, out var context))
+            return;
+
+        myNewTypeMap.Remove(newType);
+        if (context.OriginalType != null)
+            myOldTypeMap.Remove(context.OriginalType);
+        myNameTypeMap.Remove((context.OriginalType ?? context.NewType).FullName);
+    }
+
     public IMethodDefOrRef RewriteMethodRef(IMethodDefOrRef methodRef)
     {
         var newType = GlobalContext.GetNewTypeForOriginal(methodRef.DeclaringType!.Resolve()!);

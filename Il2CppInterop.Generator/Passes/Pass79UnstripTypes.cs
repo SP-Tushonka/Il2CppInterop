@@ -15,6 +15,7 @@ public static class Pass79UnstripTypes
     public static void DoPass(RewriteGlobalContext context)
     {
         var typesUnstripped = 0;
+        List<TypeDefinition> unstrippedClasses = [];
 
         foreach (var unityAssembly in context.UnityAssemblies.Assemblies)
         {
@@ -33,14 +34,82 @@ public static class Pass79UnstripTypes
             var imports = processedAssembly.Imports;
 
             foreach (var unityType in unityAssembly.ManifestModule!.TopLevelTypes)
-                ProcessType(processedAssembly, unityType, null, imports, ref typesUnstripped);
+                ProcessType(processedAssembly, unityType, null, imports, unstrippedClasses, ref typesUnstripped);
         }
+
+        typesUnstripped -= RemoveTypesWithMissingBases(context, unstrippedClasses);
 
         Logger.Instance.LogTrace("Unstripped {UnstrippedTypeCount} types", typesUnstripped);
     }
 
+    // Generic Unity types and delegates are never unstripped, so FloatField : TextValueField<float> has no base to load
+    private static int RemoveTypesWithMissingBases(RewriteGlobalContext context, List<TypeDefinition> unstrippedClasses)
+    {
+        var generatedAssemblies = context.Assemblies.Select(assembly => assembly.NewAssembly.Name?.Value).ToHashSet();
+        var generatedTypes = context.Assemblies
+            .SelectMany(assembly => assembly.NewAssembly.ManifestModule!.GetAllTypes())
+            .Select(TypeKey)
+            .ToHashSet();
+
+        bool Exists(ITypeDescriptor? type) => type switch
+        {
+            null or GenericParameterSignature => true,
+            TypeSpecification specification => Exists(specification.Signature),
+            GenericInstanceTypeSignature instance => Exists(instance.GenericType) && instance.TypeArguments.All(Exists),
+            TypeDefOrRefSignature signature => Exists(signature.Type),
+            TypeSpecificationSignature specification => Exists(specification.BaseType),
+            TypeDefinition definition => generatedTypes.Contains(TypeKey(definition)),
+            TypeReference reference => GetAssemblyName(reference) is not string assembly
+                || !generatedAssemblies.Contains(assembly)
+                || generatedTypes.Contains(assembly + "|" + reference.FullName),
+            _ => true,
+        };
+
+        var removed = 0;
+        bool changed;
+        do
+        {
+            changed = false;
+            foreach (var type in unstrippedClasses)
+            {
+                if (type.DeclaringModule == null || Exists(type.BaseType))
+                    continue;
+
+                var assembly = context.GetContextForNewAssembly(type.DeclaringModule.Assembly!);
+                foreach (var removedType in WithNestedTypes(type))
+                {
+                    generatedTypes.Remove(TypeKey(removedType));
+                    assembly.UnregisterTypeRewrite(removedType);
+                    removed++;
+                }
+
+                if (type.DeclaringType != null)
+                    type.DeclaringType.NestedTypes.Remove(type);
+                else
+                    type.DeclaringModule.TopLevelTypes.Remove(type);
+                changed = true;
+            }
+        } while (changed);
+
+        return removed;
+    }
+
+    private static IEnumerable<TypeDefinition> WithNestedTypes(TypeDefinition type) =>
+        type.NestedTypes.SelectMany(WithNestedTypes).Prepend(type);
+
+    private static string TypeKey(TypeDefinition type) => type.DeclaringModule?.Assembly?.Name + "|" + type.FullName;
+
+    private static string? GetAssemblyName(TypeReference reference) => reference.Scope switch
+    {
+        TypeReference declaringType => GetAssemblyName(declaringType),
+        AssemblyReference assembly => assembly.Name?.Value,
+        ModuleDefinition module => module.Assembly?.Name?.Value,
+        _ => null,
+    };
+
     private static void ProcessType(AssemblyRewriteContext processedAssembly, TypeDefinition unityType,
-        TypeDefinition? enclosingNewType, RuntimeAssemblyReferences imports, ref int typesUnstripped)
+        TypeDefinition? enclosingNewType, RuntimeAssemblyReferences imports, List<TypeDefinition> unstrippedClasses,
+        ref int typesUnstripped)
     {
         if (unityType.Name == "<Module>")
             return;
@@ -107,10 +176,11 @@ public static class Pass79UnstripTypes
 
             processedAssembly.RegisterTypeRewrite(new TypeRewriteContext(processedAssembly, null, clonedType));
             processedType = clonedType;
+            unstrippedClasses.Add(clonedType);
         }
 
         foreach (var nestedUnityType in unityType.NestedTypes)
-            ProcessType(processedAssembly, nestedUnityType, processedType, imports, ref typesUnstripped);
+            ProcessType(processedAssembly, nestedUnityType, processedType, imports, unstrippedClasses, ref typesUnstripped);
     }
 
     /// <summary>

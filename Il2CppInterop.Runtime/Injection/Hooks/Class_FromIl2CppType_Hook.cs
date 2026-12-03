@@ -28,9 +28,10 @@ namespace Il2CppInterop.Runtime.Injection.Hooks
 
         private Il2CppClass* Hook(Il2CppType* type, byte throwOnError)
         {
-            if ((nint)type->data < 0 && (type->type == Il2CppTypeEnum.IL2CPP_TYPE_CLASS || type->type == Il2CppTypeEnum.IL2CPP_TYPE_VALUETYPE))
+            if ((type->type == Il2CppTypeEnum.IL2CPP_TYPE_CLASS || type->type == Il2CppTypeEnum.IL2CPP_TYPE_VALUETYPE)
+                && InjectorHelpers.IsInjectedToken((nint)type->data)
+                && InjectorHelpers.s_InjectedClasses.TryGetValue((nint)type->data, out var classPointer))
             {
-                InjectorHelpers.s_InjectedClasses.TryGetValue((nint)type->data, out var classPointer);
                 return (Il2CppClass*)classPointer;
             }
 

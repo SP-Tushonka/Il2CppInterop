@@ -2,6 +2,7 @@
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
+using Iced.Intel;
 using Il2CppInterop.Common;
 using Il2CppInterop.Common.XrefScans;
 using Il2CppInterop.Runtime.Runtime;
@@ -63,6 +64,94 @@ namespace Il2CppInterop.Runtime.Injection.Hooks
                 stride = _typeDefStride;
                 return stride > 0;
             }
+        }
+
+        private IntPtr* _typeInfoTable;
+        private int _typeDefCount;
+        private int _injectedCount;
+        private int _injectedCapacity;
+        private long _injectedTokenStart;
+        private long _injectedTokenEnd;
+
+        // Injected classes take the typedef indices after the last real one, in an enlarged copy of the type info table.
+        // Type::GetName reads that table inline, so a class missing from it is read from outside the table and crashes.
+        internal bool TryAddInjectedClass(IntPtr classPointer, out long token)
+        {
+            token = 0;
+            if (_typeInfoTable == null || !TryGetTypeDefLayout(out long start, out long stride))
+                return false;
+
+            lock (_layoutLock)
+            {
+                if (_typeDefCount == 0 && !TryInitTypeDefCount(start, stride))
+                {
+                    _typeInfoTable = null;
+                    return false;
+                }
+
+                if (_injectedCount == _injectedCapacity)
+                    GrowTypeInfoTable();
+
+                int index = _typeDefCount + _injectedCount++;
+                ((IntPtr*)*_typeInfoTable)[index] = classPointer;
+                InjectorHelpers.s_InjectedIndices[index] = classPointer;
+                token = start + index * stride;
+                Volatile.Write(ref _injectedTokenEnd, token + stride);
+                return true;
+            }
+        }
+
+        internal bool IsInjectedToken(long data) => data >= _injectedTokenStart && data < Volatile.Read(ref _injectedTokenEnd);
+
+        private bool TryInitTypeDefCount(long start, long stride)
+        {
+            int count = 0;
+            foreach (var image in IL2CPP.GetIl2CppImages())
+            {
+                if (InjectorHelpers.InjectedImage == null || image != (IntPtr)InjectorHelpers.InjectedImage.ImagePointer)
+                    count += (int)IL2CPP.il2cpp_image_get_class_count(image);
+            }
+
+            var first = Original(0);
+            if (count < 2 || ((IntPtr*)*_typeInfoTable)[0] != (IntPtr)first || Original(count - 1) == null)
+            {
+                Logger.Instance.LogWarning("The type info table did not match {Count} typedefs, so injected type names stay unsupported", count);
+                return false;
+            }
+
+            _typeDefCount = count;
+            _injectedTokenStart = start + count * stride;
+            _injectedTokenEnd = _injectedTokenStart;
+            return true;
+        }
+
+        private void GrowTypeInfoTable()
+        {
+            int capacity = Math.Max(1024, _injectedCapacity * 2);
+            var size = (uint)((_typeDefCount + capacity) * sizeof(IntPtr));
+            // il2cpp's allocator, in case il2cpp frees the table at shutdown
+            var table = (IntPtr*)IL2CPP.il2cpp_alloc(size);
+            NativeMemory.Clear(table, size);
+            Buffer.MemoryCopy((void*)*_typeInfoTable, table, size, (_typeDefCount + _injectedCount) * sizeof(IntPtr));
+            // The old table is never freed because other threads may still be reading it
+            Volatile.Write(ref *_typeInfoTable, (IntPtr)table);
+            _injectedCapacity = capacity;
+        }
+
+        // The first rip relative load in the routine is the table pointer, checked against typedef 0 before use
+        private static IntPtr* FindTypeInfoTable(IntPtr method)
+        {
+            var decoder = Decoder.Create(64, new IL2CPP.UnmanagedCodeReader((byte*)method, 0x60));
+            decoder.IP = (ulong)method;
+            while (decoder.LastError == DecoderError.None)
+            {
+                decoder.Decode(out var instruction);
+                if (instruction.Mnemonic == Mnemonic.Ret)
+                    break;
+                if (instruction.Code == Code.Mov_r64_rm64 && instruction.IsIPRelativeMemoryOperand)
+                    return (IntPtr*)instruction.IPRelativeMemoryAddress;
+            }
+            return null;
         }
 
         private IntPtr FindGetTypeInfoFromTypeDefinitionIndex(bool forceICallMethod = false)
@@ -155,7 +244,10 @@ namespace Il2CppInterop.Runtime.Injection.Hooks
 
         public override IntPtr FindTargetMethod()
         {
-            return FindGetTypeInfoFromTypeDefinitionIndex();
+            var method = FindGetTypeInfoFromTypeDefinitionIndex();
+            if (method != IntPtr.Zero && UnityVersionHandler.IsMetadataV29OrHigher && Environment.Is64BitProcess)
+                _typeInfoTable = FindTypeInfoTable(method);
+            return method;
         }
     }
 }

@@ -82,8 +82,16 @@ namespace Il2CppInterop.Runtime.Injection
             FromNameHook.ApplyHook();
         }
 
+        internal static bool IsInjectedToken(long data) => data < 0 || GetTypeInfoFromTypeDefinitionIndexHook.IsInjectedToken(data);
+
         internal static long CreateClassToken(IntPtr classPointer)
         {
+            if (GetTypeInfoFromTypeDefinitionIndexHook.TryAddInjectedClass(classPointer, out long token))
+            {
+                s_InjectedClasses[token] = classPointer;
+                return token;
+            }
+
             long newToken = Interlocked.Decrement(ref s_LastInjectedToken);
             // Tokens one stride apart decode to distinct indices on the inlined typedef pointer path.
             if (GetTypeInfoFromTypeDefinitionIndexHook.TryGetTypeDefLayout(out long start, out long stride))

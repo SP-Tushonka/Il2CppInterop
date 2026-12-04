@@ -59,8 +59,6 @@ public class RewriteGlobalContext : IDisposable
     public IEnumerable<AssemblyRewriteContext> Assemblies => myAssemblies.Values;
     public AssemblyRewriteContext CorLib => myAssemblies["mscorlib"];
 
-    internal bool HasGcWbarrierFieldWrite { get; set; }
-
     public void Dispose()
     {
         UnityAssemblies.Dispose();

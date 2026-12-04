@@ -616,7 +616,7 @@ public static unsafe partial class IL2CPP
         return TypeHasIl2CppArrayBase(type.BaseType);
     }
 
-    // this is called if there's no actual il2cpp_gc_wbarrier_set_field()
+    // Interop assemblies that are not regenerated yet still call this. New setters go through WriteReference
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void FieldWriteWbarrierStub(IntPtr obj, IntPtr targetAddress, IntPtr value)
     {

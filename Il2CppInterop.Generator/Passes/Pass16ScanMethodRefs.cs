@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using System.IO.MemoryMappedFiles;
-using System.Text;
 using Il2CppInterop.Common.XrefScans;
 using Il2CppInterop.Generator.Contexts;
 using Il2CppInterop.Generator.Extensions;
@@ -33,9 +32,6 @@ public static class Pass16ScanMethodRefs
             accessor.SafeMemoryMappedViewHandle.AcquirePointer(ref fileStartPtr);
             gameAssemblyPtr = (nint)fileStartPtr;
         }
-
-        context.HasGcWbarrierFieldWrite =
-            FindByteSequence(gameAssemblyPtr, accessor.Capacity, "il2cpp_gc_wbarrier_set_field");
 
         if (!Pass15GenerateMemberContexts.HasObfuscatedMethods) return;
 
@@ -104,23 +100,5 @@ public static class Pass16ScanMethodRefs
                     if (!originalMethod.Name.IsObfuscated(options) || originalMethod.IsVirtual)
                         MarkMethodAlive(methodRewriteContext.Rva);
                 }
-    }
-
-    private static unsafe bool FindByteSequence(nint basePtr, long length, string str)
-    {
-        var bytes = (byte*)basePtr;
-        var sequence = Encoding.UTF8.GetBytes(str);
-        for (var i = 0L; i < length; i++)
-        {
-            for (var j = 0; j < sequence.Length; j++)
-                if (bytes[i + j] != sequence[j])
-                    goto next;
-
-            return true;
-
-        next:;
-        }
-
-        return false;
     }
 }

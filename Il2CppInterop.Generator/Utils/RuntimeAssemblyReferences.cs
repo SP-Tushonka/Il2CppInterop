@@ -43,8 +43,7 @@ public class RuntimeAssemblyReferences
     public Lazy<IMethodDefOrRef> IL2CPP_TryCastOrNull { get; private set; }
     public Lazy<IMethodDefOrRef> Il2CppObjectPool_Get { get; private set; }
     public Lazy<IMethodDefOrRef> IL2CPP_ResolveICall { get; private set; }
-    public Lazy<IMethodDefOrRef> IL2CPP_il2cpp_gc_wbarrier_set_field { get; private set; }
-    public Lazy<IMethodDefOrRef> IL2CPP_FieldWriteWbarrierStub { get; private set; }
+    public Lazy<IMethodDefOrRef> IL2CPP_WriteReference { get; private set; }
     public Lazy<IMethodDefOrRef> IL2CPP_il2cpp_field_get_offset { get; private set; }
     public Lazy<IMethodDefOrRef> IL2CPP_il2cpp_field_static_get_value { get; private set; }
     public Lazy<IMethodDefOrRef> IL2CPP_il2cpp_field_static_set_value { get; private set; }
@@ -85,9 +84,8 @@ public class RuntimeAssemblyReferences
     public Lazy<IMethodDefOrRef> Il2CppSystemDelegateRemove { get; private set; }
     public Lazy<IMethodDefOrRef> Il2CppSystemRuntimeTypeHandleGetRuntimeTypeHandle { get; private set; }
 
-    public IMethodDescriptor WriteFieldWBarrier => globalCtx.HasGcWbarrierFieldWrite
-        ? IL2CPP_il2cpp_gc_wbarrier_set_field.Value
-        : IL2CPP_FieldWriteWbarrierStub.Value;
+    // The barrier export can be renamed in the file and answered by a loader at runtime, so only the runtime can tell
+    public IMethodDescriptor WriteFieldWBarrier => IL2CPP_WriteReference.Value;
 
     public TypeSignature Il2CppObjectBase { get; private set; }
     public TypeSignature IIl2CppObjectBase { get; private set; }
@@ -330,16 +328,9 @@ public class RuntimeAssemblyReferences
             return mr;
         });
 
-        IL2CPP_il2cpp_gc_wbarrier_set_field = new Lazy<IMethodDefOrRef>(() =>
+        IL2CPP_WriteReference = new Lazy<IMethodDefOrRef>(() =>
         {
-            var mr = ReferenceCreator.CreateStaticMethodReference("il2cpp_gc_wbarrier_set_field", ResolveType("System.Void"),
-                ResolveType("Il2CppInterop.Runtime.IL2CPP").ToTypeDefOrRef(), ResolveType("System.IntPtr"), ResolveType("System.IntPtr"), ResolveType("System.IntPtr"));
-            return mr;
-        });
-
-        IL2CPP_FieldWriteWbarrierStub = new Lazy<IMethodDefOrRef>(() =>
-        {
-            var mr = ReferenceCreator.CreateStaticMethodReference("FieldWriteWbarrierStub", ResolveType("System.Void"),
+            var mr = ReferenceCreator.CreateStaticMethodReference("WriteReference", ResolveType("System.Void"),
                 ResolveType("Il2CppInterop.Runtime.IL2CPP").ToTypeDefOrRef(), ResolveType("System.IntPtr"), ResolveType("System.IntPtr"), ResolveType("System.IntPtr"));
             return mr;
         });

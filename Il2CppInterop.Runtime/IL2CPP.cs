@@ -620,15 +620,46 @@ public static unsafe partial class IL2CPP
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void FieldWriteWbarrierStub(IntPtr obj, IntPtr targetAddress, IntPtr value)
     {
-        // ignore obj
-        *(IntPtr*)targetAddress = value;
+        WriteReference(obj, targetAddress, value);
     }
 
-    // Older il2cpp builds have no barrier export, the generator makes the same choice when it writes setters
+    // Older il2cpp builds have no barrier export. Prelink resolves it exactly as the call will be, through the
+    // DllImport resolver, which loading the library by name skips.
     private static class WriteBarrier
     {
-        public static readonly bool Exported =
-            NativeLibrary.TryGetExport(NativeLibrary.Load("GameAssembly"), "il2cpp_gc_wbarrier_set_field", out _);
+        public static readonly bool Exported = Detect();
+
+        private static bool Detect()
+        {
+            bool exported;
+            try
+            {
+                Marshal.Prelink(typeof(IL2CPP).GetMethod(nameof(il2cpp_gc_wbarrier_set_field))!);
+                exported = true;
+            }
+            catch (EntryPointNotFoundException)
+            {
+                exported = false;
+            }
+
+            if (exported)
+                Logger.Instance.LogInformation("GC write barrier bound, incremental collection {Incremental}", IncrementalOrUnknown());
+            else
+                Logger.Instance.LogWarning("GC write barrier export not found, references are stored without it");
+            return exported;
+        }
+
+        private static string IncrementalOrUnknown()
+        {
+            try
+            {
+                return il2cpp_gc_is_incremental() ? "on" : "off";
+            }
+            catch (EntryPointNotFoundException)
+            {
+                return "unknown";
+            }
+        }
     }
 
     /// <summary>
@@ -1005,8 +1036,15 @@ public static unsafe partial class IL2CPP
     [DllImport("GameAssembly", CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
     public static extern long il2cpp_gc_get_heap_size();
 
+    // A store plus a dirty card mark: it never blocks, allocates or calls back, so the GC transition can be skipped
+    // on this hot path.
     [DllImport("GameAssembly", CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
+    [SuppressGCTransition]
     public static extern void il2cpp_gc_wbarrier_set_field(IntPtr obj, IntPtr targetAddress, IntPtr gcObj);
+
+    [LibraryImport("GameAssembly"), UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    [return: MarshalAs(UnmanagedType.I1)]
+    public static partial bool il2cpp_gc_is_incremental();
 
     [LibraryImport("GameAssembly"), UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     public static partial nint il2cpp_gchandle_new(IntPtr obj, [MarshalAs(UnmanagedType.I1)] bool pinned);

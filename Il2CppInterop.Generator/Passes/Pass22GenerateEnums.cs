@@ -1,3 +1,4 @@
+using System.Globalization;
 using AsmResolver.DotNet;
 using AsmResolver.DotNet.Signatures;
 using AsmResolver.PE.DotNet.Metadata.Tables;
@@ -54,6 +55,6 @@ public static class Pass22GenerateEnums
 
     public static string GetUnmangledName(FieldDefinition field)
     {
-        return "EnumValue" + field.Constant;
+        return "EnumValue" + Convert.ToString(field.Constant?.InterpretData(), CultureInfo.InvariantCulture);
     }
 }

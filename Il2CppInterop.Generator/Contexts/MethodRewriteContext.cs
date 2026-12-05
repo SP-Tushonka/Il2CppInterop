@@ -282,8 +282,14 @@ public class MethodRewriteContext
 
     private string UnmangleMethodNameWithSignature()
     {
-        var unmangleMethodNameWithSignature = ProduceMethodSignatureBase() + "_" + DeclaringType.Methods
-            .Where(ParameterSignatureMatchesThis).TakeWhile(it => it != this).Count();
+        var signatureBase = ProduceMethodSignatureBase();
+        var index = DeclaringType.Methods.Where(ParameterSignatureMatchesThis).TakeWhile(it => it != this).Count();
+
+        // Nested types unmangle to their own name, so overloads taking A.ReadOnly and B.ReadOnly still meet here
+        while (DeclaringType.Methods.TakeWhile(it => it != this).Any(it => it.UnmangledNameWithSignature == signatureBase + "_" + index))
+            index++;
+
+        var unmangleMethodNameWithSignature = signatureBase + "_" + index;
 
         if (DeclaringType.AssemblyContext.GlobalContext.Options.RenameMap.TryGetValue(
                 DeclaringType.NewType.GetNamespacePrefix() + "." + DeclaringType.NewType.Name + "::" + unmangleMethodNameWithSignature, out var newNameByType))

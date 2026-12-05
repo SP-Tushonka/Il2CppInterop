@@ -256,6 +256,13 @@ public class MethodRewriteContext
                 if ((semantic & method.Semantics.Attributes) != 0)
                     builder.Append(str);
 
+        // M<T>(int), M<T, U>(int) and M(int) would otherwise share a name. Obfuscated names already differ by index.
+        if (!OriginalNameObfuscated && method.GenericParameters.Count > 0)
+        {
+            builder.Append("_Generic");
+            builder.Append(method.GenericParameters.Count);
+        }
+
         builder.Append('_');
         builder.Append(DeclaringType.AssemblyContext.RewriteTypeRef(method.Signature?.ReturnType).GetUnmangledName(method.DeclaringType, method));
 

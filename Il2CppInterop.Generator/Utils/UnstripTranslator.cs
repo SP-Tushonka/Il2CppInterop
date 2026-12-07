@@ -64,7 +64,8 @@ public static class UnstripTranslator
         if (original.CilMethodBody is null)
             return true;
 
-        target.CilMethodBody = new();
+        // Keep the original's .locals init: without it a finally block can read a local the try never wrote
+        target.CilMethodBody = new() { InitializeLocals = original.CilMethodBody.InitializeLocals };
         LastFailure = "local variable types";
 
         var globalContext = typeRewriteContext.AssemblyContext.GlobalContext;

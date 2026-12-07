@@ -135,6 +135,9 @@ public static class ILGeneratorEx
                 return IsClosedName(generic.GenericType) && generic.TypeArguments.All(IsClosedType);
             case TypeDefOrRefSignature plain:
                 return plain.Type.Name?.Contains('`') != true && IsClosedName(plain.Type);
+            // bool, int, float and the other primitives, e.g. the argument of Nullable<bool>
+            case CorLibTypeSignature:
+                return true;
             default:
                 return false;
         }

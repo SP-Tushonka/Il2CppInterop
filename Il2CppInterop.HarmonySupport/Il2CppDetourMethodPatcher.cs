@@ -69,7 +69,11 @@ internal unsafe class Il2CppDetourMethodPatcher : MethodPatcher
 
     private INativeMethodInfoStruct originalNativeMethodInfo;
 
+    private List<IntPtr> sharers;
+
     private SharedBodyGuard sharedBodyGuard;
+
+    private readonly HashSet<MethodInfo> reportedPatches = [];
 
     /// <summary>
     ///     Constructs a new instance of <see cref="MonoMod.RuntimeDetour.NativeDetour" /> method patcher.
@@ -119,14 +123,9 @@ internal unsafe class Il2CppDetourMethodPatcher : MethodPatcher
             // Get the native MethodInfo struct for the target method
             originalNativeMethodInfo =
                 UnityVersionHandler.Wrap((Il2CppMethodInfo*)(IntPtr)methodField.GetValue(null));
-            var sharers = SharedBodyCheck.FindSharers(originalNativeMethodInfo.MethodPointer);
+            sharers = SharedBodyCheck.FindSharers(originalNativeMethodInfo.MethodPointer);
             if (sharers != null)
-            {
                 sharedBodyGuard = SharedBodyGuard.Create(Original, originalNativeMethodInfo.Pointer, sharers);
-                SharedBodyCheck.Report(Original, sharers, sharedBodyGuard != null);
-            }
-
-            WarnIfInlined(originalNativeMethodInfo.MethodPointer);
 
             // Create a modified native MethodInfo struct, that will point towards the trampoline
             modifiedNativeMethodInfo = UnityVersionHandler.NewMethod();
@@ -162,7 +161,9 @@ internal unsafe class Il2CppDetourMethodPatcher : MethodPatcher
         // Generate a new DMD of the modified unhollowed method, and apply harmony patches to it
         var copiedDmd = CopyOriginal();
 
-        PatchSignatureCheck.Report(Original, copiedDmd.OriginalMethod.GetPatchInfo());
+        var patchInfo = copiedDmd.OriginalMethod.GetPatchInfo();
+        PatchSignatureCheck.Report(Original, patchInfo);
+        ReportPatches(patchInfo);
 
         HarmonyManipulator.Manipulate(copiedDmd.OriginalMethod, copiedDmd.OriginalMethod.GetPatchInfo(),
             new ILContext(copiedDmd.Definition));
@@ -516,12 +517,13 @@ internal unsafe class Il2CppDetourMethodPatcher : MethodPatcher
     ///     Warn when the game carries copies of the target inside other functions. Calls from those never reach the patch
     /// </summary>
     /// <param name="body">Native body of the target</param>
-    private void WarnIfInlined(IntPtr body)
+    /// <param name="patches">The patches being added, by method and owner</param>
+    private void WarnIfInlined(IntPtr body, string patches)
     {
         var inlined = Original.GetCustomAttribute<InlinedIntoAttribute>();
         if (inlined != null)
         {
-            ReportInlined(inlined);
+            ReportInlined(inlined, patches);
             return;
         }
 
@@ -539,15 +541,16 @@ internal unsafe class Il2CppDetourMethodPatcher : MethodPatcher
             return;
 
         Logger.Instance.LogWarning(
-            "{Method} is a small function the game never calls directly, so the game has most likely inlined it. Its own calls then skip this patch and only calls through the interop reach it, patch the calling method instead",
-            Original.FullDescription());
+            "{Method}, patched by {Patches}, is a small function the game never calls directly, so the game has most likely inlined it. Its own calls then skip this patch and only calls through the interop reach it, patch the calling method instead",
+            Original.FullDescription(), patches);
     }
 
     /// <summary>
     ///     Log where the generator found inlined copies of the target
     /// </summary>
     /// <param name="inlined">The generator's findings for the target</param>
-    private void ReportInlined(InlinedIntoAttribute inlined)
+    /// <param name="patches">The patches being added, by method and owner</param>
+    private void ReportInlined(InlinedIntoAttribute inlined, string patches)
     {
         var method = Original.FullDescription();
         if (inlined.Count > 0)
@@ -560,8 +563,8 @@ internal unsafe class Il2CppDetourMethodPatcher : MethodPatcher
                     ? "The patch still runs for virtual calls and Unity messages."
                     : "Nothing calls it directly, so the patch only runs through the interop.";
             Logger.Instance.LogWarning(
-                "{Method} is inlined into {Callers}{More}. Calls from those skip this patch. {Direct} Patch the listed functions to cover them",
-                method, string.Join(", ", inlined.Callers), more, direct);
+                "{Method}, patched by {Patches}, is inlined into {Callers}{More}. Calls from those skip this patch. {Direct} Patch the listed functions to cover them",
+                method, patches, string.Join(", ", inlined.Callers), more, direct);
             return;
         }
 
@@ -572,15 +575,41 @@ internal unsafe class Il2CppDetourMethodPatcher : MethodPatcher
         if (inlined.ForwardsTo != null)
         {
             Logger.Instance.LogWarning(
-                "{Method} is a small method the game never calls directly. Its callers inlined it and call {Target} instead, patch that unless a delegate or reflection reaches this method",
-                method, inlined.ForwardsTo);
+                "{Method}, patched by {Patches}, is a small method the game never calls directly. Its callers inlined it and call {Target} instead, patch that unless a delegate or reflection reaches this method",
+                method, patches, inlined.ForwardsTo);
             return;
         }
 
         Logger.Instance.LogWarning(
-            "{Method} is a small method the game never calls directly. Its callers inlined it, patch them unless a delegate or reflection reaches this method",
-            method);
+            "{Method}, patched by {Patches}, is a small method the game never calls directly. Its callers inlined it, patch them unless a delegate or reflection reaches this method",
+            method, patches);
     }
+
+    // Init runs before Harmony hands over any patches, so the warnings that name them wait for the detour
+    private void ReportPatches(PatchInfo patchInfo)
+    {
+        if (patchInfo == null)
+            return;
+
+        var all = new[] { patchInfo.prefixes, patchInfo.postfixes, patchInfo.finalizers, patchInfo.transpilers }
+            .SelectMany(set => set ?? [])
+            .Where(patch => patch.PatchMethod != null)
+            .ToList();
+        if (sharedBodyGuard != null)
+            sharedBodyGuard.Patches = DescribePatches(all);
+
+        var added = all.Where(patch => reportedPatches.Add(patch.PatchMethod)).ToList();
+        if (added.Count == 0)
+            return;
+
+        var names = DescribePatches(added);
+        if (sharers != null)
+            SharedBodyCheck.Report(Original, names, sharers, sharedBodyGuard != null);
+        WarnIfInlined(originalNativeMethodInfo.MethodPointer, names);
+    }
+
+    private static string DescribePatches(IEnumerable<Patch> patches) =>
+        string.Join(", ", patches.Select(patch => $"{patch.PatchMethod.DeclaringType?.FullName}.{patch.PatchMethod.Name} ({patch.owner})").Distinct());
 
     [DllImport("kernel32.dll")]
     private static extern IntPtr RtlLookupFunctionEntry(ulong controlPc, out ulong imageBase, IntPtr historyTable);

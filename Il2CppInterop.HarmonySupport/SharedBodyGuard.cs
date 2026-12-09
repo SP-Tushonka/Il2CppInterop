@@ -32,6 +32,8 @@ internal sealed unsafe class SharedBodyGuard
 
     public IntPtr Original { get; set; }
 
+    public string Patches { get; set; }
+
     // Null when no argument can be checked safely
     public static SharedBodyGuard Create(MethodBase original, IntPtr methodInfo, List<IntPtr> sharers)
     {
@@ -117,8 +119,8 @@ internal sealed unsafe class SharedBodyGuard
             if (_verdicts.TryAdd(new ClassPair(expected, klass), accepted) && !accepted)
             {
                 Logger.Instance.LogWarning(
-                    "Skipped the patch on {Method} for a call that passed {Class} where the method takes {Expected}. Another method sharing the native body made it",
-                    _method, ClassName(klass), ClassName(expected));
+                    "Skipped {Patches} on {Method} for a call that passed {Class} where the method takes {Expected}. Another method sharing the native body made it",
+                    Patches, _method, ClassName(klass), ClassName(expected));
             }
 
             return accepted;

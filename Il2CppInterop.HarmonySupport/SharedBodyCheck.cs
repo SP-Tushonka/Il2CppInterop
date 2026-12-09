@@ -30,20 +30,20 @@ internal static unsafe class SharedBodyCheck
         return count <= 1 ? null : AllMethods().Where(method => BodyOf(method) == methodPointer).ToList();
     }
 
-    public static void Report(MethodBase original, List<IntPtr> sharers, bool guarded)
+    public static void Report(MethodBase original, string patches, List<IntPtr> sharers, bool guarded)
     {
         var examples = string.Join(", ", sharers.Take(5).Select(Name));
         if (guarded)
         {
             Logger.Instance.LogWarning(
-                "{Method} shares its native body with {Count} other methods, the body belongs to {Examples}. Their calls skip the patch when an argument does not fit its parameter types and reach it otherwise. Patch a method with its own body instead",
-                original.FullDescription(), sharers.Count - 1, examples);
+                "{Method}, patched by {Patches}, shares its native body with {Count} other methods, the body belongs to {Examples}. Their calls skip the patch when an argument does not fit its parameter types and reach it otherwise. Patch a method with its own body instead",
+                original.FullDescription(), patches, sharers.Count - 1, examples);
             return;
         }
 
         Logger.Instance.LogWarning(
-            "{Method} shares its native body with {Count} other methods and the detour runs for all of them, the body belongs to {Examples}. Patch a method with its own body instead",
-            original.FullDescription(), sharers.Count - 1, examples);
+            "{Method}, patched by {Patches}, shares its native body with {Count} other methods and the detour runs for all of them, the body belongs to {Examples}. Patch a method with its own body instead",
+            original.FullDescription(), patches, sharers.Count - 1, examples);
     }
 
     private static Dictionary<IntPtr, int> CountBodies()

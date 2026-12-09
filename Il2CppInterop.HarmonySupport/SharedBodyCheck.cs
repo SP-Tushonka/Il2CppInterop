@@ -15,9 +15,10 @@ internal static unsafe class SharedBodyCheck
     private static readonly Lock Lock = new();
     private static Dictionary<IntPtr, int> _bodyCounts;
 
-    public static void Report(MethodBase original, IntPtr methodPointer)
+    // Null when the body belongs to one method only
+    public static List<IntPtr> FindSharers(IntPtr methodPointer)
     {
-        if (methodPointer == IntPtr.Zero) return;
+        if (methodPointer == IntPtr.Zero) return null;
 
         int count;
         lock (Lock)
@@ -26,11 +27,23 @@ internal static unsafe class SharedBodyCheck
             _bodyCounts.TryGetValue(methodPointer, out count);
         }
 
-        if (count <= 1) return;
+        return count <= 1 ? null : AllMethods().Where(method => BodyOf(method) == methodPointer).ToList();
+    }
+
+    public static void Report(MethodBase original, List<IntPtr> sharers, bool guarded)
+    {
+        var examples = string.Join(", ", sharers.Take(5).Select(Name));
+        if (guarded)
+        {
+            Logger.Instance.LogWarning(
+                "{Method} shares its native body with {Count} other methods, the body belongs to {Examples}. Their calls skip the patch when an argument does not fit its parameter types and reach it otherwise. Patch a method with its own body instead",
+                original.FullDescription(), sharers.Count - 1, examples);
+            return;
+        }
 
         Logger.Instance.LogWarning(
             "{Method} shares its native body with {Count} other methods and the detour runs for all of them, the body belongs to {Examples}. Patch a method with its own body instead",
-            original.FullDescription(), count - 1, string.Join(", ", Sharers(methodPointer, 5)));
+            original.FullDescription(), sharers.Count - 1, examples);
     }
 
     private static Dictionary<IntPtr, int> CountBodies()
@@ -47,18 +60,8 @@ internal static unsafe class SharedBodyCheck
         return counts;
     }
 
-    private static IEnumerable<string> Sharers(IntPtr methodPointer, int limit)
-    {
-        var found = 0;
-        foreach (var method in AllMethods())
-        {
-            if (BodyOf(method) != methodPointer) continue;
-
-            var klass = IL2CPP.il2cpp_method_get_class(method);
-            yield return $"{IL2CPP.il2cpp_class_get_name_(klass)}.{IL2CPP.il2cpp_method_get_name_(method)}";
-            if (++found >= limit) yield break;
-        }
-    }
+    private static string Name(IntPtr method) =>
+        $"{IL2CPP.il2cpp_class_get_name_(IL2CPP.il2cpp_method_get_class(method))}.{IL2CPP.il2cpp_method_get_name_(method)}";
 
     private static IntPtr BodyOf(IntPtr method) => UnityVersionHandler.Wrap((Il2CppMethodInfo*)method).MethodPointer;
 

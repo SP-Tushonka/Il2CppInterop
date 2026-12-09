@@ -39,6 +39,12 @@ internal unsafe class Il2CppDetourMethodPatcher : MethodPatcher
     private static readonly MethodInfo ReportExceptionMethodInfo
         = AccessTools.Method(typeof(Il2CppDetourMethodPatcher), nameof(ReportException));
 
+    private static readonly MethodInfo GuardAcceptsMethodInfo
+        = AccessTools.Method(typeof(SharedBodyGuard), nameof(SharedBodyGuard.Accepts));
+
+    private static readonly MethodInfo GuardOriginalMethodInfo
+        = AccessTools.Method(typeof(SharedBodyGuard), nameof(SharedBodyGuard.OriginalOf));
+
     // Map each value type to correctly sized store opcode to prevent memory overwrite
     // Special case: bool is byte in Il2Cpp
     private static readonly Dictionary<Type, OpCode> StIndOpcodes = new()
@@ -62,6 +68,8 @@ internal unsafe class Il2CppDetourMethodPatcher : MethodPatcher
     private IDetour nativeDetour;
 
     private INativeMethodInfoStruct originalNativeMethodInfo;
+
+    private SharedBodyGuard sharedBodyGuard;
 
     /// <summary>
     ///     Constructs a new instance of <see cref="MonoMod.RuntimeDetour.NativeDetour" /> method patcher.
@@ -111,7 +119,13 @@ internal unsafe class Il2CppDetourMethodPatcher : MethodPatcher
             // Get the native MethodInfo struct for the target method
             originalNativeMethodInfo =
                 UnityVersionHandler.Wrap((Il2CppMethodInfo*)(IntPtr)methodField.GetValue(null));
-            SharedBodyCheck.Report(Original, originalNativeMethodInfo.MethodPointer);
+            var sharers = SharedBodyCheck.FindSharers(originalNativeMethodInfo.MethodPointer);
+            if (sharers != null)
+            {
+                sharedBodyGuard = SharedBodyGuard.Create(Original, originalNativeMethodInfo.Pointer, sharers);
+                SharedBodyCheck.Report(Original, sharers, sharedBodyGuard != null);
+            }
+
             WarnIfInlined(originalNativeMethodInfo.MethodPointer);
 
             // Create a modified native MethodInfo struct, that will point towards the trampoline
@@ -140,6 +154,8 @@ internal unsafe class Il2CppDetourMethodPatcher : MethodPatcher
         {
             // Point back to the original method before we unpatch
             modifiedNativeMethodInfo.MethodPointer = originalNativeMethodInfo.MethodPointer;
+            if (sharedBodyGuard != null)
+                sharedBodyGuard.Original = IntPtr.Zero;
             nativeDetour.Dispose();
         }
 
@@ -166,6 +182,8 @@ internal unsafe class Il2CppDetourMethodPatcher : MethodPatcher
             Il2CppInteropRuntime.Instance.DetourProvider.Create(originalNativeMethodInfo.MethodPointer, unmanagedDelegate);
         nativeDetour.Apply();
         modifiedNativeMethodInfo.MethodPointer = nativeDetour.OriginalTrampoline;
+        if (sharedBodyGuard != null)
+            sharedBodyGuard.Original = nativeDetour.OriginalTrampoline;
 
         // TODO: Add an ILHook for the original unhollowed method to go directly to managedHookedMethod
         // Right now it goes through three times as much interop conversion as it needs to, when being called from managed side
@@ -322,6 +340,9 @@ internal unsafe class Il2CppDetourMethodPatcher : MethodPatcher
         );
 
         var il = dmd.GetILGenerator();
+        if (sharedBodyGuard != null)
+            EmitSharedBodyGuard(dmd, il, unmanagedReturnType, unmanagedParams);
+
         il.BeginExceptionBlock();
 
         // A patch that ends up calling its own target again recurses until the stack dies, which kills the process silently
@@ -443,6 +464,43 @@ internal unsafe class Il2CppDetourMethodPatcher : MethodPatcher
         il.Emit(OpCodes.Ret);
 
         return dmd;
+    }
+
+    // Calls from other methods sharing the body go to the original code before any argument is converted
+    private void EmitSharedBodyGuard(DynamicMethodDefinition dmd, ILGenerator il, Type returnType, Type[] parameters)
+    {
+        var forward = il.DefineLabel();
+        var patched = il.DefineLabel();
+        foreach (var slot in sharedBodyGuard.Slots)
+        {
+            il.Emit(OpCodes.Ldc_I4, sharedBodyGuard.Id);
+            il.Emit(OpCodes.Ldarg, slot.Index);
+            il.Emit(OpCodes.Ldc_I8, slot.Class.ToInt64());
+            il.Emit(OpCodes.Conv_I);
+            il.Emit(OpCodes.Call, GuardAcceptsMethodInfo);
+            il.Emit(OpCodes.Brfalse, forward);
+        }
+
+        il.Emit(OpCodes.Br, patched);
+
+        il.MarkLabel(forward);
+        for (var i = 0; i < parameters.Length; i++)
+            il.Emit(OpCodes.Ldarg, i);
+        il.Emit(OpCodes.Ldc_I4, sharedBodyGuard.Id);
+        il.Emit(OpCodes.Call, GuardOriginalMethodInfo);
+
+        // MonoMod's generator throws on an unmanaged calli, so this one goes into the Cecil body directly
+        var module = dmd.Definition.Module;
+        var site = new Mono.Cecil.CallSite(module.ImportReference(returnType))
+        {
+            CallingConvention = Mono.Cecil.MethodCallingConvention.C
+        };
+        foreach (var parameter in parameters)
+            site.Parameters.Add(new Mono.Cecil.ParameterDefinition(module.ImportReference(parameter)));
+        dmd.Definition.Body.Instructions.Add(Mono.Cecil.Cil.Instruction.Create(Mono.Cecil.Cil.OpCodes.Calli, site));
+
+        il.Emit(OpCodes.Ret);
+        il.MarkLabel(patched);
     }
 
     private static void EmitUnbox(ILGenerator il)

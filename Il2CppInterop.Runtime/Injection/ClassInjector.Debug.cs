@@ -55,8 +55,8 @@ public unsafe partial class ClassInjector
         Logger.Instance.LogDebug(" IsVtableInitialized = {IsVtableInitialized}", classStruct.IsVtableInitialized);
 
         var vtable = (VirtualInvokeData*)classStruct.VTable;
-        Logger.Instance.LogDebug(" VTable ({VtableCount}):", classStruct.VtableCount);
-        for (var i = 0; i < classStruct.VtableCount; i++)
+        Logger.Instance.LogDebug(" VTable ({VtableCount}):", classStruct.VTableCount);
+        for (var i = 0; i < classStruct.VTableCount; i++)
         {
             var virtualInvokeData = vtable![i];
             var methodName = virtualInvokeData.method == default ? "<null>" : Marshal.PtrToStringUTF8(UnityVersionHandler.Wrap(virtualInvokeData.method).Name);

@@ -18,7 +18,7 @@ public static unsafe class ClassInterfaces
     /// <param name="index">Index below <see cref="INativeClassStruct.InterfaceOffsetsCount"/></param>
     /// <returns>Interface class</returns>
     public static Il2CppClass* DispatchInterface(this INativeClassStruct klass, int index) =>
-        UnityVersionHandler.HasSingleInterfaceArray ? klass.Interfaces[index].interfaceType : klass.InterfaceOffsets[index].interfaceType;
+        klass.HasCombinedInterfaceData ? klass.Interfaces[index].interfaceType : klass.InterfaceOffsets[index].interfaceType;
 
     /// <summary>
     ///     Get the vtable offset of an interface's block
@@ -27,7 +27,7 @@ public static unsafe class ClassInterfaces
     /// <param name="index">Index below <see cref="INativeClassStruct.InterfaceOffsetsCount"/></param>
     /// <returns>Vtable offset</returns>
     public static int DispatchInterfaceOffset(this INativeClassStruct klass, int index) =>
-        UnityVersionHandler.HasSingleInterfaceArray ? klass.Interfaces[index].offset : klass.InterfaceOffsets[index].offset;
+        klass.HasCombinedInterfaceData ? klass.Interfaces[index].offset : klass.InterfaceOffsets[index].offset;
 
     /// <summary>
     ///     Get an interface the class implements
@@ -36,7 +36,7 @@ public static unsafe class ClassInterfaces
     /// <param name="index">Index below <see cref="INativeClassStruct.InterfaceCount"/></param>
     /// <returns>Interface class</returns>
     public static Il2CppClass* ImplementedInterface(this INativeClassStruct klass, int index) =>
-        UnityVersionHandler.HasSingleInterfaceArray ? klass.Interfaces[index].interfaceType : klass.ImplementedInterfaces[index];
+        klass.HasCombinedInterfaceData ? klass.Interfaces[index].interfaceType : klass.ImplementedInterfaces[index];
 
     /// <summary>
     ///     Give an injected class its base class's interfaces followed by the ones it declares
@@ -48,7 +48,7 @@ public static unsafe class ClassInterfaces
     public static void InheritInterfaces(this INativeClassStruct klass, INativeClassStruct baseClass,
         IReadOnlyList<INativeClassStruct> declared, IReadOnlyList<int> offsets)
     {
-        if (UnityVersionHandler.HasSingleInterfaceArray)
+        if (klass.HasCombinedInterfaceData)
             InheritSingleArray(klass, baseClass, declared, offsets);
         else
             InheritTwoArrays(klass, baseClass, declared, offsets);

@@ -301,7 +301,7 @@ public static unsafe partial class ClassInjector
         var abstractMethods = eligibleMethods.Where(x => x.IsAbstract).ToArray();
 
         // The abstract methods get a vtable slot each, leaving them out of the allocation corrupts the heap past the class
-        var classPointer = UnityVersionHandler.NewClass(baseClassPointer.VtableCount + interfaceFunctionCount + abstractMethods.Length);
+        var classPointer = UnityVersionHandler.NewClass(baseClassPointer.VTableCount + interfaceFunctionCount + abstractMethods.Length);
 
         classPointer.Image = InjectorHelpers.InjectedImage.ImagePointer;
         classPointer.Parent = baseClassPointer.ClassPointer;
@@ -424,7 +424,7 @@ public static unsafe partial class ClassInjector
 
         var vTablePointer = (VirtualInvokeData*)classPointer.VTable;
         var baseVTablePointer = (VirtualInvokeData*)baseClassPointer.VTable;
-        classPointer.VtableCount = (ushort)(baseClassPointer.VtableCount + interfaceFunctionCount + abstractMethods.Length);
+        classPointer.VTableCount = (ushort)(baseClassPointer.VTableCount + interfaceFunctionCount + abstractMethods.Length);
 
         var extendsAbstract = baseClassPointer.Flags.HasFlag(Il2CppClassAttributes.TYPE_ATTRIBUTE_ABSTRACT);
         var abstractBaseMethods = new List<INativeMethodInfoStruct>();
@@ -496,7 +496,7 @@ public static unsafe partial class ClassInjector
         var boundMethods = new HashSet<MethodInfo>();
         var unboundSlots = new Dictionary<string, string>();
 
-        for (var i = 0; i < baseClassPointer.VtableCount; i++)
+        for (var i = 0; i < baseClassPointer.VTableCount; i++)
         {
             vTablePointer[i] = baseVTablePointer[i];
 
@@ -589,7 +589,7 @@ public static unsafe partial class ClassInjector
 
         var offsets = new int[interfaces.Count];
 
-        var index = baseClassPointer.VtableCount;
+        var index = baseClassPointer.VTableCount;
         for (var i = 0; i < interfaces.Count; i++)
         {
             offsets[i] = index;
@@ -1176,7 +1176,7 @@ public static unsafe partial class ClassInjector
             {
                 var parameterInfo = parameters[i];
                 var param = UnityVersionHandler.Wrap(paramsArray[i]);
-                if (UnityVersionHandler.ParameterInfoHasNamePosToken())
+                if (param.HasNamePosToken)
                 {
                     param.Name = Marshal.StringToCoTaskMemUTF8(parameterInfo.Name);
                     param.Position = i;

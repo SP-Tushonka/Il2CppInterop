@@ -343,7 +343,9 @@ public static unsafe partial class IL2CPP
     {
         var injectedImage = Injection.InjectorHelpers.InjectedImage;
         // Every virtual call passes here. image is the first field of Il2CppClass in every supported version.
-        if (obj != IntPtr.Zero && injectedImage != null && *(IntPtr*)il2cpp_object_get_class(obj) == (IntPtr)injectedImage.ImagePointer)
+        // Injected enums have no managed overrides, so their ToString has to come from il2cpp's vtable.
+        if (obj != IntPtr.Zero && injectedImage != null && *(IntPtr*)il2cpp_object_get_class(obj) == (IntPtr)injectedImage.ImagePointer
+            && !ClassIsValueType(il2cpp_object_get_class(obj)))
         {
             uint implementationFlags = 0;
             if ((il2cpp_method_get_flags(method, ref implementationFlags) & (uint)Il2CppMethodFlags.METHOD_ATTRIBUTE_ABSTRACT) == 0)

@@ -114,9 +114,19 @@ public static unsafe class EnumInjector
         };
     }
 
+    // From metadata v29 il2cpp reads int and uint constants as compressed integers, written here in their 5 byte form
+    private static bool IsCompressed(Il2CppTypeEnum type) =>
+        UnityVersionHandler.IsMetadataV29OrHigher && type is Il2CppTypeEnum.IL2CPP_TYPE_I4 or Il2CppTypeEnum.IL2CPP_TYPE_U4;
+
+    private static void WriteCompressed(IntPtr blob, uint value)
+    {
+        *(byte*)blob = 0xF0;
+        *(uint*)(blob + 1) = value;
+    }
+
     private static IntPtr AllocateNewDefaultValueBlob(Il2CppTypeEnum type)
     {
-        var size = GetEnumElementSize(type);
+        var size = IsCompressed(type) ? 5 : GetEnumElementSize(type);
         var blob = Marshal.AllocHGlobal(size);
         Logger.Instance.LogTrace("Allocated default value blob at 0x{Blob} of {Size} for {Type}", blob.ToInt64().ToString("X2"), size, type);
         return blob;
@@ -159,6 +169,14 @@ public static unsafe class EnumInjector
                 *(ushort*)blob = (ushort)valueData;
                 break;
 
+            // ReadCompressedInt32 keeps the sign in the lowest bit, n becomes 2n and -n becomes 2(n-1)+1
+            case Il2CppTypeEnum.IL2CPP_TYPE_I4 when IsCompressed(type):
+                var signed = (int)valueData;
+                WriteCompressed(blob, signed >= 0 ? (uint)signed << 1 : ((uint)(-(signed + 1)) << 1) | 1);
+                break;
+            case Il2CppTypeEnum.IL2CPP_TYPE_U4 when IsCompressed(type):
+                WriteCompressed(blob, (uint)valueData);
+                break;
             case Il2CppTypeEnum.IL2CPP_TYPE_I4:
                 *(int*)blob = (int)valueData;
                 break;

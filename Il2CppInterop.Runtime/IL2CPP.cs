@@ -623,30 +623,26 @@ public static unsafe partial class IL2CPP
         WriteReference(obj, targetAddress, value);
     }
 
-    // Older il2cpp builds have no barrier export. Prelink resolves it exactly as the call will be, through the
-    // DllImport resolver, which loading the library by name skips.
+    // Older il2cpp builds have no barrier export. Loading GameAssembly with the assembly goes through its DllImport
+    // resolver, which a loader may need to find the library at all. The barrier is a store plus a dirty card mark that
+    // never blocks, allocates or calls back, so the GC transition is skipped on this hot path. It is a function pointer
+    // because the JIT binds a SuppressGCTransition P/Invoke when it compiles the caller, so a missing export would
+    // throw even behind a check.
     private static class WriteBarrier
     {
-        public static readonly bool Exported = Detect();
+        public static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, IntPtr, IntPtr, void> SetField = Detect();
 
-        private static bool Detect()
+        private static delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, IntPtr, IntPtr, void> Detect()
         {
-            bool exported;
-            try
+            var library = NativeLibrary.Load("GameAssembly", typeof(IL2CPP).Assembly, null);
+            if (!NativeLibrary.TryGetExport(library, nameof(il2cpp_gc_wbarrier_set_field), out var export))
             {
-                Marshal.Prelink(typeof(IL2CPP).GetMethod(nameof(il2cpp_gc_wbarrier_set_field))!);
-                exported = true;
-            }
-            catch (EntryPointNotFoundException)
-            {
-                exported = false;
+                Logger.Instance.LogWarning("GC write barrier export not found, references are stored without it");
+                return null;
             }
 
-            if (exported)
-                Logger.Instance.LogInformation("GC write barrier bound, incremental collection {Incremental}", IncrementalOrUnknown());
-            else
-                Logger.Instance.LogWarning("GC write barrier export not found, references are stored without it");
-            return exported;
+            Logger.Instance.LogInformation("GC write barrier bound, incremental collection {Incremental}", IncrementalOrUnknown());
+            return (delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, IntPtr, IntPtr, void>)export;
         }
 
         private static string IncrementalOrUnknown()
@@ -668,8 +664,9 @@ public static unsafe partial class IL2CPP
     /// </summary>
     public static void WriteReference(IntPtr obj, IntPtr target, IntPtr value)
     {
-        if (WriteBarrier.Exported)
-            il2cpp_gc_wbarrier_set_field(obj, target, value);
+        var setField = WriteBarrier.SetField;
+        if (setField != null)
+            setField(obj, target, value);
         else
             *(IntPtr*)target = value;
     }
@@ -693,11 +690,12 @@ public static unsafe partial class IL2CPP
         var size = il2cpp_class_value_size(klass, ref align);
 
         Buffer.MemoryCopy((void*)source, (void*)target, size, size);
-        if (!WriteBarrier.Exported || !il2cpp_class_has_references(klass))
+        var setField = WriteBarrier.SetField;
+        if (setField == null || !il2cpp_class_has_references(klass))
             return;
 
         for (var offset = 0; offset + IntPtr.Size <= size; offset += IntPtr.Size)
-            il2cpp_gc_wbarrier_set_field(obj, target + offset, *(IntPtr*)(target + offset));
+            setField(obj, target + offset, *(IntPtr*)(target + offset));
     }
 
     /// <summary>
@@ -1036,10 +1034,7 @@ public static unsafe partial class IL2CPP
     [DllImport("GameAssembly", CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
     public static extern long il2cpp_gc_get_heap_size();
 
-    // A store plus a dirty card mark: it never blocks, allocates or calls back, so the GC transition can be skipped
-    // on this hot path.
     [DllImport("GameAssembly", CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
-    [SuppressGCTransition]
     public static extern void il2cpp_gc_wbarrier_set_field(IntPtr obj, IntPtr targetAddress, IntPtr gcObj);
 
     [LibraryImport("GameAssembly"), UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]

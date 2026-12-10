@@ -4,6 +4,7 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using Il2CppInterop.Common;
 using Il2CppInterop.Runtime.Runtime;
+using Il2CppInterop.Runtime.Runtime.VersionSpecific.Class;
 using Il2CppSystem;
 using Microsoft.Extensions.Logging;
 using ArgumentException = System.ArgumentException;
@@ -50,6 +51,12 @@ public static unsafe class EnumInjector
         var newFieldCount = il2cppEnum.FieldCount + valuesToAdd.Count;
         var newFields = (Il2CppFieldInfo*)Marshal.AllocHGlobal(newFieldCount * UnityVersionHandler.FieldInfoSize());
 
+        // Copy whole entries so existing fields keep their metadata token, which custom attribute lookups use
+        var oldSize = il2cppEnum.FieldCount * UnityVersionHandler.FieldInfoSize();
+        var newSize = newFieldCount * UnityVersionHandler.FieldInfoSize();
+        System.Buffer.MemoryCopy(il2cppEnum.Fields, newFields, newSize, oldSize);
+        new System.Span<byte>((byte*)newFields + oldSize, newSize - oldSize).Clear();
+
         int fieldIdx;
         for (fieldIdx = 0; fieldIdx < il2cppEnum.FieldCount; ++fieldIdx)
         {
@@ -57,24 +64,20 @@ public static unsafe class EnumInjector
             var oldField = UnityVersionHandler.Wrap(il2cppEnum.Fields + offset);
             var newField = UnityVersionHandler.Wrap(newFields + offset);
 
-            newField.Name = oldField.Name;
-            newField.Type = oldField.Type;
-            newField.Parent = oldField.Parent;
-            newField.Offset = oldField.Offset;
-
             // Move the default value blob from the old field to the new one
             if (s_DefaultValueOverrides.TryRemove((IntPtr)oldField.FieldInfoPointer, out var blob))
                 s_DefaultValueOverrides[(IntPtr)newField.FieldInfoPointer] = blob;
         }
 
         var enumElementType = UnityVersionHandler.Wrap(il2cppEnum.ElementClass).ByValArg;
+        var constantType = GetConstantType(il2cppEnum);
 
         foreach (var newData in valuesToAdd)
         {
             var offset = fieldIdx * UnityVersionHandler.FieldInfoSize();
             var newField = UnityVersionHandler.Wrap(newFields + offset);
             newField.Name = Marshal.StringToCoTaskMemUTF8(newData.Key);
-            newField.Type = enumElementType.TypePointer;
+            newField.Type = constantType;
             newField.Parent = il2cppEnum.ClassPointer;
             newField.Offset = 0;
 
@@ -90,6 +93,25 @@ public static unsafe class EnumInjector
         if (runtimeEnumType != null)
             // The mono runtime caches the enum names and values the first time they are requested, so we reset this cache
             runtimeEnumType.GenericCache = null;
+    }
+
+    // Reflection only finds an enum value through a public static field, the way the compiler emits one
+    private static Il2CppTypeStruct* GetConstantType(INativeClassStruct il2cppEnum)
+    {
+        for (var i = 0; i < il2cppEnum.FieldCount; i++)
+        {
+            var field = UnityVersionHandler.Wrap(il2cppEnum.Fields + i * UnityVersionHandler.FieldInfoSize());
+            if ((UnityVersionHandler.Wrap(field.Type).Attrs & (ushort)FieldAttributes.Static) != 0)
+                return field.Type;
+        }
+
+        var constantType = UnityVersionHandler.NewType();
+        constantType.Data = il2cppEnum.ThisArg.Data;
+        constantType.Attrs = (ushort)(FieldAttributes.Public | FieldAttributes.Static | FieldAttributes.Literal |
+                                      FieldAttributes.HasDefault);
+        constantType.Type = Il2CppTypeEnum.IL2CPP_TYPE_VALUETYPE;
+        constantType.ValueType = true;
+        return constantType.TypePointer;
     }
 
     private static int GetEnumElementSize(Il2CppTypeEnum type)
@@ -278,6 +300,7 @@ public static unsafe class EnumInjector
 
         var il2cppFields =
             (Il2CppFieldInfo*)Marshal.AllocHGlobal(il2cppEnum.FieldCount * UnityVersionHandler.FieldInfoSize());
+        new System.Span<byte>(il2cppFields, il2cppEnum.FieldCount * UnityVersionHandler.FieldInfoSize()).Clear();
         var valueField = UnityVersionHandler.Wrap(il2cppFields);
         valueField.Name = value__Cached;
         valueField.Parent = il2cppEnum.ClassPointer;

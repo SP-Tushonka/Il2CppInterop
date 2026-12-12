@@ -312,8 +312,7 @@ public static class DelegateSupport
     // A delegate over a game method becomes the il2cpp delegate the game's own code would make for it: the real target and
     // the method a call through the wrapper would run. il2cpp compares delegates by target and method, so
     // `gameEvent -= obj.GameMethod` removes a handler the game added itself, and the game can remove one a plugin
-    // added. An injected class's overrides count as game methods here. Anything else, such as a plugin's own method or an
-    // extension method, keeps the trampoline.
+    // added. An injected class's overrides count as game methods here. Anything else of a plugin keeps the trampoline.
     private static unsafe IntPtr TryCreateGameMethodDelegate(Delegate @delegate, ConversionPlan plan)
     {
         if (!UnityVersionHandler.MustUseDelegateConstructor || plan.NativeConstructor == IntPtr.Zero)
@@ -323,19 +322,20 @@ public static class DelegateSupport
         if (methodInfo == IntPtr.Zero || !PassesStructsAlike(@delegate))
             return IntPtr.Zero;
 
+        // A static method has a target as well when it is closed over its first argument, as an extension method is
         var target = IntPtr.Zero;
-        if (@delegate.Method.IsStatic)
-        {
-            // A static method closed over its first argument, as an extension method is, keeps the trampoline
-            if (@delegate.Target != null)
-                return IntPtr.Zero;
-        }
-        else
+        if (@delegate.Target != null)
         {
             // A struct target keeps the trampoline, which already handles it, this path is for class targets
             if (@delegate.Target is not Il2CppObjectBase targetObject || targetObject is Il2CppSystem.ValueType)
                 return IntPtr.Zero;
             target = targetObject.Pointer;
+        }
+
+        if (!@delegate.Method.IsStatic)
+        {
+            if (target == IntPtr.Zero)
+                return IntPtr.Zero;
             // What the wrapper itself calls: the override, or on an injected object the named method, so `base.Method` stays a base call
             methodInfo = IL2CPP.ResolveVirtualMethod(target, methodInfo);
         }
@@ -355,8 +355,12 @@ public static class DelegateSupport
     private static bool PassesStructsAlike(Delegate @delegate)
     {
         var invoke = @delegate.GetType().GetMethod("Invoke")!;
+        var declaredParameters = invoke.GetParameters();
+        var actualParameters = @delegate.Method.GetParameters();
+        // The first argument of a closed static method is the target, the delegate does not pass it
+        var bound = actualParameters.Length - declaredParameters.Length;
         return Alike(invoke.ReturnType, @delegate.Method.ReturnType) &&
-               invoke.GetParameters().Zip(@delegate.Method.GetParameters()).All(static pair => Alike(pair.First.ParameterType, pair.Second.ParameterType));
+               declaredParameters.Zip(actualParameters.Skip(bound)).All(static pair => Alike(pair.First.ParameterType, pair.Second.ParameterType));
 
         static bool Alike(Type declared, Type actual)
         {
@@ -370,7 +374,7 @@ public static class DelegateSupport
     private static IntPtr FindGameMethod(MethodInfo method)
     {
         // The field lookup reads the method's IL: dynamic methods have no declaring type, extern and abstract ones no body
-        if (method.IsGenericMethod || method.DeclaringType is not { ContainsGenericParameters: false } || method.GetMethodBody() == null)
+        if (method.DeclaringType == null || method.ContainsGenericParameters || method.GetMethodBody() == null)
             return IntPtr.Zero;
 
         if (ClassInjector.InjectedVirtualMethods.TryGetValue(method, out var injected))

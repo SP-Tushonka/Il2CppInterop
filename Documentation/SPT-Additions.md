@@ -100,6 +100,9 @@ other methods only match what the plugin added, as do methods of a struct and ev
 exception thrown by a game method reaches whoever invoked the delegate and stops the handlers after it, as it does for
 a delegate the game made.
 
+Struct wrappers of any size work as delegate arguments and results, `Nullable<float>` included. So do value types the
+game never used with that delegate, where il2cpp runs shared code and passes them by pointer.
+
 C# refuses an event whose type is not a CLR delegate, which rules out the il2cpp delegate wrapper as the event type.
 Lambdas still do not bind to ordinary il2cpp delegate parameters, `new Action(...)` stays there. A sibling overload per
 method taking the System delegate was tried and dropped, every such method then has two overloads and Harmony's

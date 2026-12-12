@@ -23,5 +23,6 @@ namespace Il2CppInterop.Runtime.Runtime.VersionSpecific.MethodInfo
         bool IsGeneric { get; set; }
         bool IsInflated { get; set; }
         bool IsMarshalledFromNative { get; set; }
+        bool HasFullGenericSharingSignature { get; set; }
     }
 }

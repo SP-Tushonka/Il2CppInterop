@@ -38,6 +38,7 @@ internal class Il2CppMethodInfoGenerator : VersionSpecificGenerator
     [
         new BitfieldAccessor("IsGeneric", "is_generic"),
         new BitfieldAccessor("IsInflated", "is_inflated"),
-        new BitfieldAccessor("IsMarshalledFromNative", "is_marshaled_from_native", defaultGetter: "false")
+        new BitfieldAccessor("IsMarshalledFromNative", "is_marshaled_from_native", defaultGetter: "false"),
+        new BitfieldAccessor("HasFullGenericSharingSignature", "has_full_generic_sharing_signature", defaultGetter: "false")
     ];
 }

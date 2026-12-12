@@ -82,6 +82,11 @@ namespace Il2CppInterop.Runtime.Runtime.VersionSpecific.MethodInfo
                 get => false;
                 set { }
             }
+            public bool HasFullGenericSharingSignature
+            {
+                get => false;
+                set { }
+            }
         }
     }
 }

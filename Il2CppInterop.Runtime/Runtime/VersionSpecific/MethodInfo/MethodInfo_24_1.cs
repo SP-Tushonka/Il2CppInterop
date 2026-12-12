@@ -84,6 +84,11 @@ namespace Il2CppInterop.Runtime.Runtime.VersionSpecific.MethodInfo
                 get => this.CheckBit(_bitfield0offset, (int)Il2CppMethodInfo_24_1.Bitfield0.BIT_is_marshaled_from_native);
                 set => this.SetBit(_bitfield0offset, (int)Il2CppMethodInfo_24_1.Bitfield0.BIT_is_marshaled_from_native, value);
             }
+            public bool HasFullGenericSharingSignature
+            {
+                get => false;
+                set { }
+            }
         }
     }
 }

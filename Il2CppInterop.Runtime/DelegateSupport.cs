@@ -29,7 +29,7 @@ public static class DelegateSupport
     private static readonly ModuleBuilder ModuleBuilder =
         AssemblyBuilder.DefineDynamicModule("Il2CppTrampolineDelegates");
 
-    private static readonly ConcurrentDictionary<MethodInfo, Delegate> NativeToManagedTrampolines = new();
+    private static readonly ConcurrentDictionary<(MethodInfo Managed, MethodSignature Native), Delegate> NativeToManagedTrampolines = new();
 
     // One il2cpp delegate per managed delegate and target type, so removing from an il2cpp event finds what was added
     private static readonly ConditionalWeakTable<Delegate, ConcurrentDictionary<Type, Il2CppObjectBase>> ConvertedDelegates = new();
@@ -43,13 +43,21 @@ public static class DelegateSupport
 
     internal static Type GetOrCreateDelegateType(MethodSignature signature, MethodInfo managedMethod)
     {
-        return ourDelegateTypes.GetOrAdd(signature,
-            (signature, managedMethodInner) =>
-                CreateDelegateType(managedMethodInner, signature),
-            managedMethod);
+        return ourDelegateTypes.GetOrAdd(signature, static (signature, managedMethodInner) =>
+        {
+            List<Type> parameterTypes = [];
+            if (signature.HasReturnBuffer)
+                parameterTypes.Add(typeof(IntPtr));
+            if (signature.HasThis)
+                parameterTypes.Add(typeof(IntPtr));
+            parameterTypes.AddRange(managedMethodInner.GetParameters().Select(parameter => parameter.ParameterType.NativeType()));
+            parameterTypes.Add(typeof(Il2CppMethodInfo*));
+            var nativeReturnType = signature.HasReturnBuffer ? typeof(IntPtr) : managedMethodInner.ReturnType.NativeType();
+            return CreateDelegateType(managedMethodInner, signature, nativeReturnType, parameterTypes.ToArray());
+        }, managedMethod);
     }
 
-    private static Type CreateDelegateType(MethodInfo managedMethodInner, MethodSignature signature)
+    private static Type CreateDelegateType(MethodInfo managedMethodInner, MethodSignature signature, Type nativeReturnType, Type[] parameterTypes)
     {
         var typeName = "Il2CppToManagedDelegate_" + managedMethodInner.DeclaringType + "_" + signature.GetHashCode() + "_" +
                        Interlocked.Increment(ref ourDelegateTypeCount) +
@@ -67,18 +75,6 @@ public static class DelegateSupport
             MethodAttributes.HideBySig | MethodAttributes.SpecialName | MethodAttributes.RTSpecialName |
             MethodAttributes.Public, CallingConventions.HasThis, new[] { typeof(object), typeof(IntPtr) });
         ctor.SetImplementationFlags(MethodImplAttributes.CodeTypeMask);
-
-        var parameterOffset = (signature.HasThis ? 1 : 0) + (signature.HasReturnBuffer ? 1 : 0);
-        var managedParameters = managedMethodInner.GetParameters();
-        var parameterTypes = new Type[managedParameters.Length + 1 + parameterOffset];
-        if (signature.HasReturnBuffer)
-            parameterTypes[0] = typeof(IntPtr);
-        if (signature.HasThis)
-            parameterTypes[signature.HasReturnBuffer ? 1 : 0] = typeof(IntPtr);
-        parameterTypes[parameterTypes.Length - 1] = typeof(Il2CppMethodInfo*);
-        for (var i = 0; i < managedParameters.Length; i++)
-            parameterTypes[i + parameterOffset] = managedParameters[i].ParameterType.NativeType();
-        var nativeReturnType = signature.HasReturnBuffer ? typeof(IntPtr) : managedMethodInner.ReturnType.NativeType();
 
         newType.DefineMethod("Invoke",
             MethodAttributes.HideBySig | MethodAttributes.Virtual | MethodAttributes.NewSlot | MethodAttributes.Public,
@@ -120,35 +116,69 @@ public static class DelegateSupport
         return builder.ToString();
     }
 
-    private static Delegate GetOrCreateNativeToManagedTrampoline(MethodSignature signature,
-        Il2CppSystem.Reflection.MethodInfo nativeMethod, MethodInfo managedMethod)
+    private static Delegate GetOrCreateNativeToManagedTrampoline(MethodSignature signature, MethodInfo? sharedInvoke, MethodInfo managedMethod)
     {
-        return NativeToManagedTrampolines.GetOrAdd(managedMethod,
-            (_, tuple) => GenerateNativeToManagedTrampoline(tuple.nativeMethod, tuple.managedMethod, tuple.signature),
-            (nativeMethod, managedMethod, signature));
+        return NativeToManagedTrampolines.GetOrAdd((managedMethod, signature),
+            static (key, sharedInvoke) => GenerateNativeToManagedTrampoline(sharedInvoke, key.Managed, key.Native), sharedInvoke);
     }
 
-    private static Delegate GenerateNativeToManagedTrampoline(Il2CppSystem.Reflection.MethodInfo nativeMethod,
-        MethodInfo managedMethod, MethodSignature signature)
+    // The open Invoke of a fully shared delegate, null for one il2cpp compiled for its exact types. The shared code does not
+    // know the size of anything typed by a type parameter. Values of such a type arrive as a pointer, and a result is
+    // written through a pointer passed after the arguments.
+    private static unsafe MethodInfo? FindSharedInvoke(Type il2CppDelegateType, Il2CppSystem.Reflection.MethodInfo nativeInvoke)
     {
-        var returnType = managedMethod.ReturnType.NativeType();
+        if (!il2CppDelegateType.IsGenericType)
+            return null;
+
+        var methodInfo = (Il2CppMethodInfo*)IL2CPP.il2cpp_method_get_from_reflection(nativeInvoke.Pointer);
+        return UnityVersionHandler.Wrap(methodInfo).HasFullGenericSharingSignature
+            ? il2CppDelegateType.GetGenericTypeDefinition().GetMethod("Invoke")
+            : null;
+    }
+
+    private static Delegate GenerateNativeToManagedTrampoline(MethodInfo? sharedInvoke, MethodInfo managedMethod, MethodSignature signature)
+    {
+        var resultType = managedMethod.ReturnType;
+        var resultIsStruct = TrampolineHelpers.IsWrappedStruct(resultType);
+        var sharedResult = sharedInvoke != null && sharedInvoke.ReturnType.ContainsGenericParameters;
+        var returnsBuffer = !sharedResult && TrampolineHelpers.NeedsReturnBuffer(resultType);
+        var returnType = sharedResult ? typeof(void) : returnsBuffer ? typeof(IntPtr) : resultType.NativeType();
 
         var managedParameters = managedMethod.GetParameters();
-        var nativeParameters = nativeMethod.GetParameters();
-        var parameterTypes = new Type[managedParameters.Length + 1 + 1]; // thisptr for target, methodInfo last arg
-        parameterTypes[0] = typeof(IntPtr);
-        parameterTypes[managedParameters.Length + 1] = typeof(Il2CppMethodInfo*);
-        for (var i = 0; i < managedParameters.Length; i++)
-            parameterTypes[i + 1] = managedParameters[i].ParameterType.NativeType();
+        var sharedParameters = sharedInvoke?.GetParameters();
+        var passedByPointer = managedParameters.Select((parameter, i) =>
+            sharedParameters != null && sharedParameters[i].ParameterType.ContainsGenericParameters &&
+            (parameter.ParameterType.IsValueType || TrampolineHelpers.IsWrappedStruct(parameter.ParameterType))).ToArray();
+
+        // The target comes before the arguments and the method info after them
+        var argumentOffset = returnsBuffer ? 2 : 1;
+        List<Type> parameterTypes = returnsBuffer ? [typeof(IntPtr), typeof(IntPtr)] : [typeof(IntPtr)];
+        parameterTypes.AddRange(managedParameters.Select((parameter, i) => passedByPointer[i] ? typeof(IntPtr) : parameter.ParameterType.NativeType()));
+        var resultArgument = returnsBuffer ? 0 : parameterTypes.Count;
+        if (sharedResult)
+            parameterTypes.Add(typeof(IntPtr));
+        parameterTypes.Add(typeof(Il2CppMethodInfo*));
 
         var trampoline = new DynamicMethod("(il2cpp delegate trampoline) " + ExtractSignature(managedMethod),
-            MethodAttributes.Public | MethodAttributes.Static, CallingConventions.Standard, returnType, parameterTypes,
+            MethodAttributes.Public | MethodAttributes.Static, CallingConventions.Standard, returnType, parameterTypes.ToArray(),
             typeof(DelegateSupport), true);
         var bodyBuilder = trampoline.GetILGenerator();
 
+        // The caller reads the result even when the managed method threw
+        if (sharedResult || returnsBuffer)
+        {
+            bodyBuilder.Emit(OpCodes.Ldarg, (short)resultArgument);
+            bodyBuilder.Emit(OpCodes.Ldc_I4_0);
+            if (resultIsStruct)
+                bodyBuilder.Emit(OpCodes.Ldc_I4, TrampolineHelpers.ValueSize(resultType));
+            else
+                bodyBuilder.Emit(OpCodes.Sizeof, resultType.IsValueType ? resultType : typeof(IntPtr));
+            bodyBuilder.Emit(OpCodes.Initblk);
+        }
+
         var tryLabel = bodyBuilder.BeginExceptionBlock();
 
-        bodyBuilder.Emit(OpCodes.Ldarg_0);
+        bodyBuilder.Emit(OpCodes.Ldarg, (short)(argumentOffset - 1));
         bodyBuilder.Emit(OpCodes.Call,
             typeof(ClassInjectorBase).GetMethod(nameof(ClassInjectorBase.GetMonoObjectFromIl2CppPointer))!);
         bodyBuilder.Emit(OpCodes.Castclass, typeof(Il2CppToMonoDelegateReference));
@@ -159,7 +189,7 @@ public static class DelegateSupport
         {
             var parameterType = managedParameters[i].ParameterType;
 
-            bodyBuilder.Emit(OpCodes.Ldarg, i + 1);
+            bodyBuilder.Emit(OpCodes.Ldarg, (short)(i + argumentOffset));
             if (parameterType == typeof(string))
             {
                 bodyBuilder.Emit(OpCodes.Call, typeof(IL2CPP).GetMethod(nameof(IL2CPP.Il2CppStringToManaged))!);
@@ -174,9 +204,13 @@ public static class DelegateSupport
                 bodyBuilder.Emit(OpCodes.Pop);
                 bodyBuilder.Emit(OpCodes.Ldc_I8, Il2CppClassPointerStore.GetNativeClassPointer(parameterType).ToInt64());
                 bodyBuilder.Emit(OpCodes.Conv_I);
-                bodyBuilder.Emit(OpCodes.Ldarg, i + 1);
+                bodyBuilder.Emit(!passedByPointer[i] && TrampolineHelpers.IsPassedByValue(parameterType) ? OpCodes.Ldarga : OpCodes.Ldarg, (short)(i + argumentOffset));
                 bodyBuilder.Emit(OpCodes.Call, typeof(IL2CPP).GetMethod(IL2CPP.IsIl2CppNullable(parameterType) ? nameof(IL2CPP.BoxNullable) : nameof(IL2CPP.il2cpp_value_box))!);
                 bodyBuilder.Emit(OpCodes.Newobj, parameterType.GetConstructor(new[] { typeof(IntPtr) })!);
+            }
+            else if (passedByPointer[i])
+            {
+                bodyBuilder.Emit(OpCodes.Ldobj, parameterType);
             }
             else if (typeof(Il2CppObjectBase).IsAssignableFrom(parameterType) && !typeof(Il2CppArrayBase).IsAssignableFrom(parameterType))
             {
@@ -199,7 +233,14 @@ public static class DelegateSupport
 
         bodyBuilder.Emit(OpCodes.Call, managedMethod);
 
-        if (managedMethod.ReturnType == typeof(string))
+        if (resultIsStruct)
+        {
+            bodyBuilder.Emit(OpCodes.Call, typeof(IL2CPP).GetMethod(nameof(IL2CPP.Il2CppObjectBaseToPtrNotNull))!);
+            bodyBuilder.Emit(OpCodes.Call, typeof(IL2CPP).GetMethod(nameof(IL2CPP.il2cpp_object_unbox))!);
+            if (!sharedResult && !returnsBuffer)
+                bodyBuilder.Emit(OpCodes.Ldobj, returnType);
+        }
+        else if (managedMethod.ReturnType == typeof(string))
         {
             bodyBuilder.Emit(OpCodes.Call, typeof(IL2CPP).GetMethod(nameof(IL2CPP.ManagedStringToIl2Cpp))!);
         }
@@ -222,7 +263,27 @@ public static class DelegateSupport
         }
 
         LocalBuilder returnLocal = null;
-        if (returnType != typeof(void))
+        if (sharedResult || returnsBuffer)
+        {
+            var result = bodyBuilder.DeclareLocal(resultType.IsValueType ? resultType : typeof(IntPtr));
+            bodyBuilder.Emit(OpCodes.Stloc, result);
+            bodyBuilder.Emit(OpCodes.Ldarg, (short)resultArgument);
+            bodyBuilder.Emit(OpCodes.Ldloc, result);
+            if (resultIsStruct)
+            {
+                bodyBuilder.Emit(OpCodes.Ldc_I4, TrampolineHelpers.ValueSize(resultType));
+                bodyBuilder.Emit(OpCodes.Cpblk);
+            }
+            else if (resultType.IsValueType)
+            {
+                bodyBuilder.Emit(OpCodes.Stobj, resultType);
+            }
+            else
+            {
+                bodyBuilder.Emit(OpCodes.Call, typeof(IL2CPP).GetMethod(nameof(IL2CPP.WriteByRef))!);
+            }
+        }
+        else if (returnType != typeof(void))
         {
             returnLocal = bodyBuilder.DeclareLocal(returnType);
             bodyBuilder.Emit(OpCodes.Stloc, returnLocal);
@@ -240,11 +301,15 @@ public static class DelegateSupport
 
         bodyBuilder.EndExceptionBlock();
 
-        if (returnLocal != null)
+        // The buffer pointer is also the return value
+        if (returnsBuffer)
+            bodyBuilder.Emit(OpCodes.Ldarg_0);
+        else if (returnLocal != null)
             bodyBuilder.Emit(OpCodes.Ldloc, returnLocal);
         bodyBuilder.Emit(OpCodes.Ret);
 
-        return trampoline.CreateDelegate(GetOrCreateDelegateType(signature, managedMethod));
+        return trampoline.CreateDelegate(ourDelegateTypes.GetOrAdd(signature,
+            (signature, managedMethodInner) => CreateDelegateType(managedMethodInner, signature, returnType, parameterTypes.ToArray()), managedMethod));
     }
 
     private static void LogError(string message)
@@ -426,10 +491,6 @@ public static class DelegateSupport
             throw new ArgumentException($"{il2CppDelegateClrType} is not a delegate");
 
         var managedInvokeMethod = managedDelegateType.GetMethod("Invoke")!;
-        if (TrampolineHelpers.IsWrappedStruct(managedInvokeMethod.ReturnType))
-            throw new ArgumentException(
-                $"Delegate returns {managedInvokeMethod.ReturnType} (non-blittable struct) which is not supported");
-
         var parameterInfos = managedInvokeMethod.GetParameters();
         foreach (var parameterInfo in parameterInfos)
         {
@@ -437,11 +498,6 @@ public static class DelegateSupport
             if (parameterType.IsGenericParameter)
                 throw new ArgumentException(
                     $"Delegate has unsubstituted generic parameter ({parameterType}) which is not supported");
-
-            // Fully shared generic invokes pass even small structs by pointer, so a register sized struct is ambiguous
-            if (TrampolineHelpers.IsPassedByValue(parameterType))
-                throw new ArgumentException(
-                    $"Delegate has parameter of type {parameterType} (register sized struct) which is not supported");
         }
 
         var classTypePtr = Il2CppClassPointerStore.GetNativeClassPointer(il2CppDelegateClrType);
@@ -487,7 +543,7 @@ public static class DelegateSupport
 
         var signature = new MethodSignature(nativeDelegateInvokeMethod, true);
         var managedTrampoline =
-            GetOrCreateNativeToManagedTrampoline(signature, nativeDelegateInvokeMethod, managedInvokeMethod);
+            GetOrCreateNativeToManagedTrampoline(signature, FindSharedInvoke(il2CppDelegateClrType, nativeDelegateInvokeMethod), managedInvokeMethod);
 
         var methodInfo = UnityVersionHandler.NewMethod();
         methodInfo.MethodPointer = Marshal.GetFunctionPointerForDelegate(managedTrampoline);

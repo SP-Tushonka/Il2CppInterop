@@ -87,6 +87,11 @@ namespace Il2CppInterop.Runtime.Runtime.VersionSpecific.MethodInfo
                 get => false;
                 set { }
             }
+            public bool HasFullGenericSharingSignature
+            {
+                get => this.CheckBit(_bitfield0offset, (int)Il2CppMethodInfo_29_1.Bitfield0.BIT_has_full_generic_sharing_signature);
+                set => this.SetBit(_bitfield0offset, (int)Il2CppMethodInfo_29_1.Bitfield0.BIT_has_full_generic_sharing_signature, value);
+            }
         }
     }
 }

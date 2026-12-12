@@ -86,6 +86,17 @@ time.OnMinute += handler;
 time.OnMinute -= handler;
 ```
 
+A delegate over a game method converts to the same il2cpp delegate the game would make, and il2cpp compares delegates
+by target and method. So `-=` also removes a handler the game added, and the game can remove one a plugin added:
+
+```csharp
+// The game subscribed zone.OnGameTypeSeted itself
+AbstractGame.OnGameTypeSetted -= zone.OnGameTypeSeted;
+```
+
+Lambdas and a plugin's own methods convert as before, so their `-=` only matches what the plugin added. An exception
+thrown by the game method reaches whoever invoked the delegate, as it does for a delegate the game made.
+
 C# refuses an event whose type is not a CLR delegate, which rules out the il2cpp delegate wrapper as the event type.
 Lambdas still do not bind to ordinary il2cpp delegate parameters, `new Action(...)` stays there. A sibling overload per
 method taking the System delegate was tried and dropped, every such method then has two overloads and Harmony's

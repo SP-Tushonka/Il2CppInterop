@@ -282,6 +282,7 @@ public static class DelegateSupport
         public Il2CppSystem.Reflection.MethodInfo NativeInvokeMethod = null!;
         public IntPtr MethodInfo;
         public IntPtr MethodPointer;
+        public IntPtr NativeConstructor;
     }
 
     // The checks and il2cpp reflection behind a plan cost several microseconds, so each pair is planned once. Its
@@ -303,10 +304,68 @@ public static class DelegateSupport
         }
     }
 
+    // A delegate over a game method becomes the il2cpp delegate the game's own code would make for it: the real target and
+    // the method a call through the wrapper would run. il2cpp compares delegates by target and method, so
+    // `gameEvent -= obj.GameMethod` removes a handler the game added itself, and the game can remove one a plugin
+    // added. Anything else, such as a plugin's own method or an extension method, keeps the trampoline.
+    private static unsafe IntPtr TryCreateGameMethodDelegate(Delegate @delegate, ConversionPlan plan)
+    {
+        if (!UnityVersionHandler.MustUseDelegateConstructor || plan.NativeConstructor == IntPtr.Zero || !@delegate.HasSingleTarget)
+            return IntPtr.Zero;
+
+        var methodInfo = GameMethods.GetOrAdd(@delegate.Method, static method => FindGameMethod(method));
+        if (methodInfo == IntPtr.Zero)
+            return IntPtr.Zero;
+
+        var target = IntPtr.Zero;
+        if (@delegate.Method.IsStatic)
+        {
+            // A static method closed over its first argument, as an extension method is, keeps the trampoline
+            if (@delegate.Target != null)
+                return IntPtr.Zero;
+        }
+        else
+        {
+            // A struct target keeps the trampoline, which already handles it, this path is for class targets
+            if (@delegate.Target is not Il2CppObjectBase targetObject || targetObject is Il2CppSystem.ValueType)
+                return IntPtr.Zero;
+            target = targetObject.Pointer;
+            // What the wrapper itself calls: the override, or on an injected object the named method, so `base.Method` stays a base call
+            methodInfo = IL2CPP.ResolveVirtualMethod(target, methodInfo);
+        }
+
+        var result = IL2CPP.il2cpp_object_new(plan.ClassPointer);
+        var arguments = stackalloc void*[2];
+        arguments[0] = (void*)target;
+        arguments[1] = &methodInfo;
+        var exception = IntPtr.Zero;
+        IL2CPP.il2cpp_runtime_invoke(plan.NativeConstructor, result, arguments, ref exception);
+        Il2CppException.RaiseExceptionIfNecessary(exception);
+        return result;
+    }
+
+    // Looked up once per managed method, zero for anything that is not a generated wrapper
+    private static readonly ConcurrentDictionary<MethodInfo, IntPtr> GameMethods = new();
+
+    private static IntPtr FindGameMethod(MethodInfo method)
+    {
+        // The field lookup reads the method's IL: dynamic methods have no declaring type, extern and abstract ones no body
+        if (method.IsGenericMethod || method.DeclaringType is not { ContainsGenericParameters: false } || method.GetMethodBody() == null)
+            return IntPtr.Zero;
+
+        var methodInfoField = Il2CppInteropUtils.GetIl2CppMethodInfoPointerFieldForGeneratedMethod(method);
+        return methodInfoField == null ? IntPtr.Zero : (IntPtr)methodInfoField.GetValue(null)!;
+    }
+
     private static TIl2Cpp ConvertDelegateUncached<TIl2Cpp>(Delegate @delegate) where TIl2Cpp : Il2CppObjectBase
     {
         var plan = ConversionPlans.GetOrAdd((@delegate.GetType(), typeof(TIl2Cpp)),
             static key => CreateConversionPlan(key.Managed, key.Native));
+
+        var native = TryCreateGameMethodDelegate(@delegate, plan);
+        if (native != IntPtr.Zero)
+            return new Il2CppSystem.Delegate(native).Cast<TIl2Cpp>();
+
         var delegateReference = new Il2CppToMonoDelegateReference(@delegate);
 
         Il2CppSystem.Delegate converted;
@@ -411,6 +470,7 @@ public static class DelegateSupport
             NativeInvokeMethod = nativeDelegateInvokeMethod,
             MethodInfo = methodInfo.Pointer,
             MethodPointer = methodInfo.MethodPointer,
+            NativeConstructor = IL2CPP.il2cpp_class_get_method_from_name(classTypePtr, ".ctor", 2),
         };
     }
 

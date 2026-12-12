@@ -270,7 +270,12 @@ public static class DelegateSupport
         if (converted.TryGetValue(typeof(TIl2Cpp), out var existing))
             return (TIl2Cpp)existing;
 
-        var result = ConvertDelegateUncached<TIl2Cpp>(@delegate);
+        // Converted one by one, so il2cpp can remove a single handler out of several that were added together
+        Il2CppSystem.Delegate? combined = null;
+        foreach (var single in @delegate.GetInvocationList())
+            combined = Il2CppSystem.Delegate.Combine(combined, ConvertDelegate<TIl2Cpp>(single)!.Cast<Il2CppSystem.Delegate>());
+
+        var result = combined!.Cast<TIl2Cpp>();
         converted[typeof(TIl2Cpp)] = result;
         return result;
     }
@@ -310,7 +315,7 @@ public static class DelegateSupport
     // added. Anything else, such as a plugin's own method or an extension method, keeps the trampoline.
     private static unsafe IntPtr TryCreateGameMethodDelegate(Delegate @delegate, ConversionPlan plan)
     {
-        if (!UnityVersionHandler.MustUseDelegateConstructor || plan.NativeConstructor == IntPtr.Zero || !@delegate.HasSingleTarget)
+        if (!UnityVersionHandler.MustUseDelegateConstructor || plan.NativeConstructor == IntPtr.Zero)
             return IntPtr.Zero;
 
         var methodInfo = GameMethods.GetOrAdd(@delegate.Method, static method => FindGameMethod(method));

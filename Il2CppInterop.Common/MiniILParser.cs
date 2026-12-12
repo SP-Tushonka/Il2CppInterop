@@ -33,6 +33,15 @@ internal static class MiniIlParser
             if (!OpCodesMap.TryGetValue(currentOp, out var opCode))
                 throw new NotSupportedException($"Unknown opcode {currentOp} encountered");
 
+            // A switch carries its case count followed by a four byte target per case
+            if (opCode.OperandType == OperandType.InlineSwitch)
+            {
+                var caseCount = BitConverter.ToInt32(ilBytes, index);
+                yield return (opCode, caseCount);
+                index += 4 + caseCount * 4;
+                continue;
+            }
+
             var argLength = GetOperandSize(opCode);
 
             switch (argLength)
@@ -70,7 +79,6 @@ internal static class MiniIlParser
             case OperandType.InlineMethod:
             case OperandType.InlineSig:
             case OperandType.InlineString:
-            case OperandType.InlineSwitch:
             case OperandType.InlineTok:
             case OperandType.InlineType:
             case OperandType.ShortInlineR:

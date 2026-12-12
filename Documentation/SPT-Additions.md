@@ -94,8 +94,10 @@ by target and method. So `-=` also removes a handler the game added, and the gam
 AbstractGame.OnGameTypeSetted -= zone.OnGameTypeSeted;
 ```
 
-Lambdas and a plugin's own methods convert as before, so their `-=` only matches what the plugin added. An exception
-thrown by the game method reaches whoever invoked the delegate, as it does for a delegate the game made.
+Lambdas and a plugin's own methods convert as before, so their `-=` only matches what the plugin added. The same goes
+for generic methods, extension methods called on an object, methods of a struct, several handlers combined into one
+delegate, and every delegate before metadata v29. An exception thrown by the game method reaches whoever invoked the
+delegate and stops the handlers after it, as it does for a delegate the game made.
 
 C# refuses an event whose type is not a CLR delegate, which rules out the il2cpp delegate wrapper as the event type.
 Lambdas still do not bind to ordinary il2cpp delegate parameters, `new Action(...)` stays there. A sibling overload per

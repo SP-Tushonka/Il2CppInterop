@@ -314,7 +314,7 @@ public static class DelegateSupport
             return IntPtr.Zero;
 
         var methodInfo = GameMethods.GetOrAdd(@delegate.Method, static method => FindGameMethod(method));
-        if (methodInfo == IntPtr.Zero)
+        if (methodInfo == IntPtr.Zero || !PassesStructsAlike(@delegate))
             return IntPtr.Zero;
 
         var target = IntPtr.Zero;
@@ -342,6 +342,20 @@ public static class DelegateSupport
         IL2CPP.il2cpp_runtime_invoke(plan.NativeConstructor, result, arguments, ref exception);
         Il2CppException.RaiseExceptionIfNecessary(exception);
         return result;
+    }
+
+    // A struct wrapper is a class, so C# lets a method taking or returning Object stand in for one that uses the struct.
+    // il2cpp passes the struct's bytes there instead of an object, only the trampoline boxes them.
+    private static bool PassesStructsAlike(Delegate @delegate)
+    {
+        var invoke = @delegate.GetType().GetMethod("Invoke")!;
+        return Alike(invoke.ReturnType, @delegate.Method.ReturnType) &&
+               invoke.GetParameters().Zip(@delegate.Method.GetParameters()).All(static pair => Alike(pair.First.ParameterType, pair.Second.ParameterType));
+
+        static bool Alike(Type declared, Type actual)
+        {
+            return declared == actual || (!TrampolineHelpers.IsWrappedStruct(declared) && !TrampolineHelpers.IsWrappedStruct(actual));
+        }
     }
 
     // Looked up once per managed method, zero for anything that is not a generated wrapper

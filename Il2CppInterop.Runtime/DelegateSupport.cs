@@ -353,6 +353,10 @@ public static class DelegateSupport
         if (method.IsGenericMethod || method.DeclaringType is not { ContainsGenericParameters: false } || method.GetMethodBody() == null)
             return IntPtr.Zero;
 
+        // A plugin method that runs the game's own body loads the same field, yet it is not the game method
+        if (!ClassInjector.IsGeneratedType(method.DeclaringType))
+            return IntPtr.Zero;
+
         var methodInfoField = Il2CppInteropUtils.GetIl2CppMethodInfoPointerFieldForGeneratedMethod(method);
         return methodInfoField == null ? IntPtr.Zero : (IntPtr)methodInfoField.GetValue(null)!;
     }

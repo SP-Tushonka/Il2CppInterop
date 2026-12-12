@@ -218,7 +218,7 @@ public static unsafe partial class ClassInjector
         }
     }
 
-    private static bool IsGeneratedType(Type type)
+    internal static bool IsGeneratedType(Type type)
     {
         if (type.IsDefined(typeof(OriginalNameAttribute), false) || type.IsDefined(typeof(ObfuscatedNameAttribute), false))
             return true;

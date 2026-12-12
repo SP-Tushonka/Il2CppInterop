@@ -74,6 +74,9 @@ public static unsafe partial class ClassInjector
     internal static readonly ConcurrentDictionary<IntPtr, (MethodInfo, ConcurrentDictionary<IntPtr, IntPtr>)>
         InflatedMethodFromContextDictionary = new();
 
+    // The il2cpp methods of overrides and interface implementations, the only plugin methods game code can refer to
+    internal static readonly ConcurrentDictionary<MethodInfo, IntPtr> InjectedVirtualMethods = new();
+
     private static readonly ConcurrentDictionary<string, Delegate> InvokerCache = new();
 
     private static readonly ConcurrentDictionary<(Type type, FieldAttributes attrs), IntPtr>
@@ -419,6 +422,8 @@ public static unsafe partial class ClassInjector
             var methodInfoPointer = methodPointerArray[i + methodsOffset] = ConvertMethodInfo(methodInfo, classPointer);
             if (methodInfo.IsGenericMethod && !methodInfo.IsAbstract)
                 InflatedMethodFromContextDictionary.TryAdd((IntPtr)methodInfoPointer, (methodInfo, new ConcurrentDictionary<IntPtr, IntPtr>()));
+            if (methodInfo.IsVirtual && UnityVersionHandler.Wrap(methodInfoPointer).MethodPointer != IntPtr.Zero)
+                InjectedVirtualMethods[methodInfo] = (IntPtr)methodInfoPointer;
             infos[(methodInfo.Name, methodInfo.GetParameters().Length, methodInfo.IsGenericMethod)] = i + methodsOffset;
         }
 

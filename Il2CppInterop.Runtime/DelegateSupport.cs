@@ -312,7 +312,8 @@ public static class DelegateSupport
     // A delegate over a game method becomes the il2cpp delegate the game's own code would make for it: the real target and
     // the method a call through the wrapper would run. il2cpp compares delegates by target and method, so
     // `gameEvent -= obj.GameMethod` removes a handler the game added itself, and the game can remove one a plugin
-    // added. Anything else, such as a plugin's own method or an extension method, keeps the trampoline.
+    // added. An injected class's overrides count as game methods here. Anything else, such as a plugin's own method or an
+    // extension method, keeps the trampoline.
     private static unsafe IntPtr TryCreateGameMethodDelegate(Delegate @delegate, ConversionPlan plan)
     {
         if (!UnityVersionHandler.MustUseDelegateConstructor || plan.NativeConstructor == IntPtr.Zero)
@@ -363,7 +364,7 @@ public static class DelegateSupport
         }
     }
 
-    // Looked up once per managed method, zero for anything that is not a generated wrapper
+    // Looked up once per managed method, zero for anything il2cpp has no method of its own for
     private static readonly ConcurrentDictionary<MethodInfo, IntPtr> GameMethods = new();
 
     private static IntPtr FindGameMethod(MethodInfo method)
@@ -371,6 +372,9 @@ public static class DelegateSupport
         // The field lookup reads the method's IL: dynamic methods have no declaring type, extern and abstract ones no body
         if (method.IsGenericMethod || method.DeclaringType is not { ContainsGenericParameters: false } || method.GetMethodBody() == null)
             return IntPtr.Zero;
+
+        if (ClassInjector.InjectedVirtualMethods.TryGetValue(method, out var injected))
+            return injected;
 
         // A plugin method that runs the game's own body loads the same field, yet it is not the game method
         if (!ClassInjector.IsGeneratedType(method.DeclaringType))

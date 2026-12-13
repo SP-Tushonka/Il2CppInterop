@@ -495,7 +495,13 @@ public static unsafe partial class IL2CPP
             get
             {
                 if (ourClassIsValueType == 0)
-                    ourClassIsValueType = il2cpp_class_is_valuetype(Il2CppClassPointerStore<T>.NativeClassPtr) ? 1 : 2;
+                {
+                    // A component that was never registered has no class yet when it is first named in a generic call
+                    var klass = Il2CppClassPointerStore.GenericArgumentPointer<T>();
+                    if (klass == IntPtr.Zero)
+                        return false;
+                    ourClassIsValueType = il2cpp_class_is_valuetype(klass) ? 1 : 2;
+                }
                 return ourClassIsValueType == 1;
             }
         }
@@ -544,6 +550,66 @@ public static unsafe partial class IL2CPP
             return Il2CppObjectBase.WrapValueBox<T>(objectPointer);
 
         return Il2CppObjectPool.Get<T>(objectPointer);
+    }
+
+    /// <summary>
+    ///     Get the address il2cpp writes a generic out argument to
+    /// </summary>
+    /// <param name="target">Variable the caller passed</param>
+    /// <param name="slot">Local that holds the object il2cpp returns, or the box a struct is written into</param>
+    /// <returns>Address of storage large enough for a T</returns>
+    public static IntPtr OutToPointerGeneric<T>(ref T target, IntPtr* slot)
+    {
+        if (typeof(T).IsValueType)
+            return (IntPtr)Unsafe.AsPointer(ref target);
+
+        *slot = IntPtr.Zero;
+        if (!GenericArgument<T>.ClassIsValueType)
+            return (IntPtr)slot;
+
+        *slot = il2cpp_object_new(Il2CppClassPointerStore<T>.NativeClassPtr);
+        return il2cpp_object_unbox(*slot);
+    }
+
+    /// <summary>
+    ///     Get the address il2cpp reads and writes a generic ref argument at
+    /// </summary>
+    /// <param name="value">Variable the caller passed</param>
+    /// <param name="slot">Local that holds the object, or a box with a copy of the struct</param>
+    /// <returns>Address of the current value</returns>
+    public static IntPtr RefToPointerGeneric<T>(ref T value, IntPtr* slot)
+    {
+        var pointer = OutToPointerGeneric(ref value, slot);
+        if (typeof(T).IsValueType)
+            return pointer;
+
+        if (typeof(T) == typeof(string))
+        {
+            *slot = ManagedStringToIl2Cpp((string)(object)value);
+            return pointer;
+        }
+
+        var source = Il2CppObjectBaseToPtr((Il2CppObjectBase)(object)value);
+        if (!GenericArgument<T>.ClassIsValueType)
+            *slot = source;
+        else if (source != IntPtr.Zero)
+            CopyValue(*slot, pointer, il2cpp_object_unbox(source), Il2CppClassPointerStore<T>.NativeClassPtr);
+        return pointer;
+    }
+
+    /// <summary>
+    ///     Store what il2cpp left in a generic out or ref argument into the caller's variable
+    /// </summary>
+    /// <param name="target">Variable the caller passed</param>
+    /// <param name="slot">Content of the local handed to <see cref="OutToPointerGeneric{T}"/> or <see cref="RefToPointerGeneric{T}"/></param>
+    public static void UpdateRefGeneric<T>(ref T target, IntPtr slot)
+    {
+        if (typeof(T).IsValueType)
+            return;
+
+        target = GenericArgument<T>.ClassIsValueType
+            ? Il2CppObjectBase.WrapValueBox<T>(slot)
+            : PointerToValueGeneric<T>(slot, false, true);
     }
 
     /// <summary>

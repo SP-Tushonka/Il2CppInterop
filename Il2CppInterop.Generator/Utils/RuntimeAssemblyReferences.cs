@@ -74,6 +74,9 @@ public class RuntimeAssemblyReferences
     public Lazy<IMethodDefOrRef> IL2CPP_il2cpp_method_get_from_reflection { get; private set; }
     public Lazy<IMethodDefOrRef> IL2CPP_il2cpp_method_get_object { get; private set; }
     public Lazy<IMethodDefOrRef> IL2CPP_PointerToValueGeneric { get; private set; }
+    public Lazy<IMethodDefOrRef> IL2CPP_OutToPointerGeneric { get; private set; }
+    public Lazy<IMethodDefOrRef> IL2CPP_RefToPointerGeneric { get; private set; }
+    public Lazy<IMethodDefOrRef> IL2CPP_UpdateRefGeneric { get; private set; }
     public Lazy<IMethodDefOrRef> IL2CPP_RenderTypeName { get; private set; }
     public Lazy<IMethodDefOrRef> OriginalNameAttributector { get; private set; }
     public Lazy<IMethodDefOrRef> ObfuscatedNameAttributector { get; private set; }
@@ -174,6 +177,13 @@ public class RuntimeAssemblyReferences
     {
         var gp0 = new GenericParameterSignature(GenericParameterType.Method, 0);
         var signature = MethodSignature.CreateStatic(gp0, 1, [ResolveType("Il2CppInterop.Runtime.InteropTypes.Il2CppObjectBase")]);
+        return new MemberReference(ResolveType("Il2CppInterop.Runtime.IL2CPP").ToTypeDefOrRef(), name, signature);
+    }
+
+    private MemberReference GenericByRefHelper(string name, TypeSignature returnType, TypeSignature slotType)
+    {
+        var gp0 = new GenericParameterSignature(GenericParameterType.Method, 0);
+        var signature = MethodSignature.CreateStatic(returnType, 1, [gp0.MakeByReferenceType(), slotType]);
         return new MemberReference(ResolveType("Il2CppInterop.Runtime.IL2CPP").ToTypeDefOrRef(), name, signature);
     }
 
@@ -547,6 +557,13 @@ public class RuntimeAssemblyReferences
             var mr = new MemberReference(ResolveType("Il2CppInterop.Runtime.IL2CPP").ToTypeDefOrRef(), "PointerToValueGeneric", signature);
             return mr;
         });
+
+        IL2CPP_OutToPointerGeneric = new Lazy<IMethodDefOrRef>(() =>
+            GenericByRefHelper("OutToPointerGeneric", ResolveType("System.IntPtr"), ResolveType("System.IntPtr").MakePointerType()));
+        IL2CPP_RefToPointerGeneric = new Lazy<IMethodDefOrRef>(() =>
+            GenericByRefHelper("RefToPointerGeneric", ResolveType("System.IntPtr"), ResolveType("System.IntPtr").MakePointerType()));
+        IL2CPP_UpdateRefGeneric = new Lazy<IMethodDefOrRef>(() =>
+            GenericByRefHelper("UpdateRefGeneric", ResolveType("System.Void"), ResolveType("System.IntPtr")));
 
         IL2CPP_CastOrNull = new Lazy<IMethodDefOrRef>(() => StaticCastHelper("CastOrNull"));
         IL2CPP_TryCastOrNull = new Lazy<IMethodDefOrRef>(() => StaticCastHelper("TryCastOrNull"));

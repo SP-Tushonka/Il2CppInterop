@@ -249,6 +249,13 @@ public static class ILGeneratorEx
                 body.AddLoadArgument(argumentIndex);
                 body.Add(OpCodes.Conv_I);
             }
+            else if (newType.GetElementType() is GenericParameterSignature)
+            {
+                refVariable = new CilLocalVariable(imports.Module.IntPtr());
+                body.Owner.LocalVariables.Add(refVariable);
+                body.EmitGenericByRefToPointer(imports.IL2CPP_RefToPointerGeneric.Value, newType.GetElementType(), argumentIndex,
+                    refVariable, imports);
+            }
             else if (originalType.GetElementType().IsValueType())
             {
                 body.AddLoadArgument(argumentIndex);
@@ -514,12 +521,29 @@ public static class ILGeneratorEx
         methodBody.Add(OpCodes.Ret);
     }
 
+    public static void EmitGenericByRefToPointer(this ILProcessor body, IMethodDefOrRef helper, TypeSignature elementType,
+        int argumentIndex, CilLocalVariable slot, RuntimeAssemblyReferences imports)
+    {
+        body.AddLoadArgument(argumentIndex);
+        body.Add(OpCodes.Ldloca, slot);
+        body.Add(OpCodes.Conv_U);
+        body.Add(OpCodes.Call, imports.Module.DefaultImporter.ImportMethod(helper.MakeGenericInstanceMethod([elementType])));
+    }
+
     public static void EmitUpdateRef(this ILProcessor body, Parameter newMethodParameter, int argIndex,
         CilLocalVariable paramVariable, RuntimeAssemblyReferences imports)
     {
         body.AddLoadArgument(argIndex);
         body.Add(OpCodes.Ldloc, paramVariable);
-        if (newMethodParameter.ParameterType.GetElementType().FullName == "System.String")
+        var elementType = newMethodParameter.ParameterType.GetElementType();
+        if (elementType is GenericParameterSignature)
+        {
+            body.Add(OpCodes.Call,
+                imports.Module.DefaultImporter.ImportMethod(imports.IL2CPP_UpdateRefGeneric.Value.MakeGenericInstanceMethod([elementType])));
+            return;
+        }
+
+        if (elementType.FullName == "System.String")
         {
             body.Add(OpCodes.Call, imports.IL2CPP_Il2CppStringToManaged.Value);
         }
@@ -530,19 +554,9 @@ public static class ILGeneratorEx
             var stnop = new CilInstructionLabel();
             body.Add(OpCodes.Brfalse_S, nullbr);
 
-            if (newMethodParameter.ParameterType.GetElementType() is GenericParameterSignature)
-            {
-                body.Add(OpCodes.Ldc_I4_0);
-                body.Add(OpCodes.Ldc_I4_0);
-                body.Add(OpCodes.Call,
-                    imports.Module.DefaultImporter.ImportMethod(imports.IL2CPP_PointerToValueGeneric.Value.MakeGenericInstanceMethod([newMethodParameter.ParameterType.GetElementType()])));
-            }
-            else
-            {
-                // The pool reuses a live wrapper and returns the managed object of an injected class
-                body.Add(OpCodes.Call,
-                    imports.Module.DefaultImporter.ImportMethod(imports.Il2CppObjectPool_Get.Value.MakeGenericInstanceMethod([newMethodParameter.ParameterType.GetElementType()])));
-            }
+            // The pool reuses a live wrapper and returns the managed object of an injected class
+            body.Add(OpCodes.Call,
+                imports.Module.DefaultImporter.ImportMethod(imports.Il2CppObjectPool_Get.Value.MakeGenericInstanceMethod([elementType])));
             body.Add(OpCodes.Br_S, stnop);
 
             nullbr.Instruction = body.Add(OpCodes.Pop);

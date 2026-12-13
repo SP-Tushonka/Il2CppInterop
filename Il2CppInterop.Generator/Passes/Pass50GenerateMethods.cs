@@ -149,29 +149,8 @@ public static class Pass50GenerateMethods
 
                             if (elementType is GenericParameterSignature)
                             {
-                                bodyBuilder.Add(OpCodes.Ldtoken, elementType.ToTypeDefOrRef());
-                                bodyBuilder.Add(OpCodes.Call, imports.Module.TypeGetTypeFromHandle());
-                                bodyBuilder.Add(OpCodes.Callvirt, imports.Module.TypeGetIsValueType());
-
-                                var valueTypeBlock = new CilInstructionLabel();
-                                var continueBlock = new CilInstructionLabel();
-
-                                bodyBuilder.Add(OpCodes.Brtrue, valueTypeBlock);
-
-                                // The generic parameter is an Il2CppObjectBase => set the output storage to a nullptr
-                                bodyBuilder.Add(OpCodes.Ldc_I4, 0);
-                                bodyBuilder.Add(OpCodes.Stloc, outVar);
-                                bodyBuilder.Add(OpCodes.Ldloca, outVar);
-                                bodyBuilder.Add(OpCodes.Conv_I);
-
-                                bodyBuilder.Add(OpCodes.Br_S, continueBlock);
-
-                                // Instruction block that handles generic value types, we only need to return a reference
-                                // to the output argument since it is already allocated for us
-                                valueTypeBlock.Instruction = bodyBuilder.Add(OpCodes.Nop);
-                                bodyBuilder.AddLoadArgument(argOffset + i);
-
-                                continueBlock.Instruction = bodyBuilder.Add(OpCodes.Nop);
+                                bodyBuilder.EmitGenericByRefToPointer(imports.IL2CPP_OutToPointerGeneric.Value, elementType,
+                                    argOffset + i, outVar, imports);
                             }
                             else if (isWrappedValueType)
                             {
@@ -282,33 +261,8 @@ public static class Pass50GenerateMethods
                     {
                         var paramIndex = byRefParam.Item1;
                         var paramVariable = byRefParam.Item2;
-                        var methodParam = newMethod.Parameters[paramIndex];
-
-                        if (methodParam.Definition!.IsOut && methodParam.ParameterType.GetElementType() is GenericParameterSignature)
-                        {
-                            bodyBuilder.Add(OpCodes.Ldtoken, methodParam.ParameterType.GetElementType().ToTypeDefOrRef());
-                            bodyBuilder.Add(OpCodes.Call, imports.Module.TypeGetTypeFromHandle());
-                            bodyBuilder.Add(OpCodes.Callvirt, imports.Module.TypeGetIsValueType());
-
-                            var continueBlock = new CilInstructionLabel();
-
-                            bodyBuilder.Add(OpCodes.Brtrue, continueBlock);
-
-                            // The generic parameter is an Il2CppObjectBase => update the reference appropriately
-                            bodyBuilder.EmitUpdateRef(newMethod.Parameters[paramIndex], paramIndex + argOffset, paramVariable,
-                                imports);
-
-                            bodyBuilder.Add(OpCodes.Br_S, continueBlock);
-
-                            // There is no need to handle generic value types, they are already passed by reference
-
-                            continueBlock.Instruction = bodyBuilder.Add(OpCodes.Nop);
-                        }
-                        else
-                        {
-                            bodyBuilder.EmitUpdateRef(newMethod.Parameters[paramIndex], paramIndex + argOffset, paramVariable,
-                                imports);
-                        }
+                        bodyBuilder.EmitUpdateRef(newMethod.Parameters[paramIndex], paramIndex + argOffset, paramVariable,
+                            imports);
                     }
 
                     bodyBuilder.EmitPointerToObject(originalMethod.Signature!.ReturnType, newMethod.Signature.ReturnType, typeContext,

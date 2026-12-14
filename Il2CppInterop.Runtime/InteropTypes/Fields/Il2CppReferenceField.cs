@@ -29,7 +29,7 @@ public unsafe class Il2CppReferenceField<TRefObj> where TRefObj : class
     public void Set(TRefObj value)
     {
         IL2CPP.WriteReference(IL2CPP.Il2CppObjectBaseToPtrNotNull(_obj), (IntPtr)GetPointerToData(),
-            IL2CPP.Il2CppObjectBaseToPtr((Il2CppObjectBase?)(object?)value));
+            IL2CPP.Il2CppObjectBaseToPtr(IL2CPP.InterfaceToObjectBase(value)));
     }
 
     public static implicit operator TRefObj(Il2CppReferenceField<TRefObj> _this)

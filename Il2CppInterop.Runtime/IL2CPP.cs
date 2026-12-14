@@ -235,6 +235,54 @@ public static unsafe partial class IL2CPP
     }
 
     /// <summary>
+    ///     Get the il2cpp object behind an interface typed value. A blittable struct is copied into a new box
+    /// </summary>
+    /// <param name="value">Wrapper, blittable struct or null</param>
+    /// <returns>Wrapper of the object, null when the value is null</returns>
+    public static Il2CppObjectBase? InterfaceToObjectBase(object? value)
+    {
+        return value switch
+        {
+            null => null,
+            Il2CppObjectBase wrapper => wrapper,
+            _ => BoxStruct(value),
+        };
+    }
+
+    /// <summary>
+    ///     Copy the fields of an il2cpp box back into the struct it was made from
+    /// </summary>
+    /// <param name="value">Interface typed value that was passed to il2cpp. Only a blittable struct is updated</param>
+    /// <param name="box">Box il2cpp received for it</param>
+    public static void UpdateStructFromBox(object? value, IntPtr box)
+    {
+        if (value is null or Il2CppObjectBase)
+            return;
+
+        uint align = 0;
+        var size = il2cpp_class_value_size(il2cpp_object_get_class(box), ref align);
+        fixed (byte* data = &Unsafe.As<StructBox>(value).FirstByte)
+            Buffer.MemoryCopy((void*)il2cpp_object_unbox(box), data, size, size);
+    }
+
+    private static Il2CppObjectBase BoxStruct(object value)
+    {
+        var type = value.GetType();
+        var klass = type.IsValueType ? Il2CppClassPointerStore.GetNativeClassPointer(type) : IntPtr.Zero;
+        if (klass == IntPtr.Zero)
+            throw new InvalidCastException($"{type} is not an il2cpp object");
+
+        fixed (byte* data = &Unsafe.As<StructBox>(value).FirstByte)
+            return new Il2CppObjectBase(il2cpp_value_box(klass, (IntPtr)data));
+    }
+
+    // The fields of a boxed struct start where the first field of a class does
+    private sealed class StructBox
+    {
+        public byte FirstByte;
+    }
+
+    /// <summary>
     /// Returns the native body of an instance method when it is at most one load from its receiver, one constant,
     /// or one store of its first argument into the receiver, followed by a ret. Such a body cannot throw, so wrappers
     /// call it directly instead of through il2cpp_runtime_invoke.
@@ -589,7 +637,7 @@ public static unsafe partial class IL2CPP
             return pointer;
         }
 
-        var source = Il2CppObjectBaseToPtr((Il2CppObjectBase)(object)value);
+        var source = Il2CppObjectBaseToPtr(InterfaceToObjectBase(value));
         if (!GenericArgument<T>.ClassIsValueType)
             *slot = source;
         else if (source != IntPtr.Zero)

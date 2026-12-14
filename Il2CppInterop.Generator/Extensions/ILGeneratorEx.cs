@@ -68,17 +68,17 @@ public static class ILGeneratorEx
         }
     }
 
-    private static bool IsInterface(TypeSignature type)
+    public static bool IsInterface(TypeSignature type)
     {
         var resolved = type.GetElementType().Resolve();
         return resolved != null && resolved.IsInterface;
     }
 
-    // Interface typed references are not statically Il2CppObjectBase, the cast keeps the IL verifiable
+    // An interface typed reference can hold a blittable struct, which is no Il2CppObjectBase
     private static void EmitCastInterfaceToObjectBase(this ILProcessor body, TypeSignature type, RuntimeAssemblyReferences imports)
     {
         if (IsInterface(type))
-            body.Add(OpCodes.Castclass, imports.Il2CppObjectBase.ToTypeDefOrRef());
+            body.Add(OpCodes.Call, imports.IL2CPP_InterfaceToObjectBase.Value);
     }
 
     // A boxed struct is unboxed because il2cpp_runtime_invoke hands the pointer straight to the struct method
@@ -86,7 +86,7 @@ public static class ILGeneratorEx
         CilLocalVariable? resolvedMethod = null)
     {
         body.Add(OpCodes.Ldarg_0);
-        body.Add(OpCodes.Castclass, imports.Il2CppObjectBase.ToTypeDefOrRef());
+        body.Add(OpCodes.Call, imports.IL2CPP_InterfaceToObjectBase.Value);
         body.Add(OpCodes.Call, imports.IL2CPP_Il2CppObjectBaseToPtrNotNull.Value);
         body.EmitUnboxThisForVirtualInvoke(imports, resolvedMethod);
     }
@@ -191,7 +191,7 @@ public static class ILGeneratorEx
 
         body.AddLoadArgument(argumentIndex);
         body.Add(OpCodes.Box, newType.ToTypeDefOrRef());
-        body.Add(OpCodes.Isinst, imports.Il2CppObjectBase.ToTypeDefOrRef());
+        body.Add(OpCodes.Call, imports.IL2CPP_InterfaceToObjectBase.Value);
         body.Add(OpCodes.Call, imports.IL2CPP_Il2CppObjectBaseToPtr.Value);
         body.Add(OpCodes.Dup);
         body.Add(OpCodes.Brfalse_S, storePointerNop);
@@ -356,7 +356,7 @@ public static class ILGeneratorEx
         body.Add(OpCodes.Isinst, imports.Module.String().ToTypeDefOrRef());
         body.Add(OpCodes.Brtrue_S, stringNop);
 
-        body.Add(OpCodes.Isinst, imports.Il2CppObjectBase.ToTypeDefOrRef());
+        body.Add(OpCodes.Call, imports.IL2CPP_InterfaceToObjectBase.Value);
         body.Add(OpCodes.Call,
             allowNullable
                 ? imports.IL2CPP_Il2CppObjectBaseToPtr.Value

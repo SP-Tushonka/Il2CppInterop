@@ -122,6 +122,18 @@ public partial class Il2CppObjectBase : IIl2CppObjectBase
     }
 
     /// <summary>
+    ///     Get a copy of the struct in this box when it is exactly the requested struct
+    /// </summary>
+    /// <param name="value">Copy of the struct, the default value when the object is something else</param>
+    /// <returns>True when the object is a boxed T</returns>
+    public bool TryUnbox<T>(out T value) where T : unmanaged
+    {
+        var matches = ObjectClass == Il2CppClassPointerStore<T>.NativeClassPtr;
+        value = matches ? Unbox<T>() : default;
+        return matches;
+    }
+
+    /// <summary>
     /// Wraps a box that was just made for one struct value. Nothing else can hold that box, so a pool lookup would
     /// always miss and leave a dead entry behind.
     /// </summary>

@@ -90,8 +90,10 @@ public static class Pass19CopyMethodParameters
         typeContext.NewType.MethodImplementations.Add(new MethodImplementation(
             typeContext.NewType.DeclaringModule!.DefaultImporter.ImportMethod(declarationRef), methodContext.NewMethod));
 
+        // A blittable struct calls its own method on its own address and never dispatches through the interface
         var token = interfaceMethod!.ExtractToken();
-        if (token == 0 || methodContext.OriginalMethod.HasGenericParameters())
+        if (typeContext.ComputedTypeSpecifics == TypeRewriteContext.TypeSpecifics.BlittableStruct || token == 0 ||
+            methodContext.OriginalMethod.HasGenericParameters())
             return;
 
         var imports = assemblyContext.Imports;

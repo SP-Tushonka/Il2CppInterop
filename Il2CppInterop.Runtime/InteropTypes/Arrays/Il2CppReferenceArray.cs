@@ -47,7 +47,7 @@ public class Il2CppReferenceArray<T> : Il2CppArrayBase<T> where T : class?
     public override T this[int index]
     {
         get => WrapElement(GetElementPointer(index))!;
-        set => StoreValue(Pointer, GetElementPointer(index), IL2CPP.Il2CppObjectBaseToPtr((Il2CppObjectBase?)(object?)value));
+        set => StoreValue(Pointer, GetElementPointer(index), IL2CPP.Il2CppObjectBaseToPtr(IL2CPP.InterfaceToObjectBase(value)));
     }
 
     private IntPtr GetElementPointer(int index)

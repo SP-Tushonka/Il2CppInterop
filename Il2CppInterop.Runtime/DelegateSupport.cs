@@ -251,7 +251,7 @@ public static class DelegateSupport
             bodyBuilder.Emit(OpCodes.Dup);
             bodyBuilder.Emit(OpCodes.Brfalse, labelNull);
             if (managedMethod.ReturnType.IsInterface)
-                bodyBuilder.Emit(OpCodes.Castclass, typeof(Il2CppObjectBase));
+                bodyBuilder.Emit(OpCodes.Call, typeof(IL2CPP).GetMethod(nameof(IL2CPP.InterfaceToObjectBase))!);
             bodyBuilder.Emit(OpCodes.Call,
                 typeof(Il2CppObjectBase).GetProperty(nameof(Il2CppObjectBase.Pointer))!.GetMethod);
             bodyBuilder.Emit(OpCodes.Br, labelDone);

@@ -37,8 +37,12 @@ public class MethodRewriteContext
     public readonly bool OriginalNameObfuscated;
     public readonly long Rva;
 
-    // Interface method this one implements explicitly. Blittable structs keep no interfaces, so theirs stay plain public methods.
+    // Interface method this one implements explicitly
     public IMethodDefOrRef? ExplicitInterfaceMethod { get; private set; }
+
+    // Plugins call these methods of blittable structs by their plain name, so structs keep them public
+    private bool HasExplicitName => ExplicitInterfaceMethod != null &&
+                                    DeclaringType.ComputedTypeSpecifics != TypeRewriteContext.TypeSpecifics.BlittableStruct;
 
     // il2cpp resolves a final method to itself, so explicit implementations dispatch through the interface method
     public ITypeDefOrRef? ExplicitInterfaceRef { get; set; }
@@ -61,7 +65,7 @@ public class MethodRewriteContext
                                  (OriginalMethod.Name?.IsObfuscated(declaringType.AssemblyContext.GlobalContext
                                      .Options) ?? false);
 
-        if (declaringType.ComputedTypeSpecifics != TypeRewriteContext.TypeSpecifics.BlittableStruct && originalMethod.DeclaringType != null)
+        if (originalMethod.DeclaringType != null)
             ExplicitInterfaceMethod = originalMethod.DeclaringType.MethodImplementations
                 .Where(implementation => implementation.Body == originalMethod).Select(implementation => implementation.Declaration).FirstOrDefault();
 
@@ -193,7 +197,7 @@ public class MethodRewriteContext
         original &= ~MethodAttributes.CheckAccessOnOverride;
         original |= MethodAttributes.Public;
         // Dotted names are explicit implementations and go private. Plain names such as MoveNext stay public for existing patches.
-        if (ExplicitInterfaceMethod != null)
+        if (HasExplicitName)
             original = (original & ~MethodAttributes.MemberAccessMask) | MethodAttributes.Virtual | MethodAttributes.NewSlot
                 | (OriginalMethod.Name!.Value.Contains('.') ? MethodAttributes.Private | MethodAttributes.Final : MethodAttributes.Public);
         return original;
@@ -201,7 +205,11 @@ public class MethodRewriteContext
 
     public void DropExplicitImplementation()
     {
+        var hadExplicitName = HasExplicitName;
         ExplicitInterfaceMethod = null;
+        if (!hadExplicitName)
+            return;
+
         NewMethod.Name = OriginalMethod.Name.MakeValidInSource();
         NewMethod.Attributes = (NewMethod.Attributes & ~MethodAttributes.MemberAccessMask & ~MethodAttributes.Final) | MethodAttributes.Public;
     }
@@ -223,7 +231,7 @@ public class MethodRewriteContext
             return UnmangleMethodNameWithSignature();
 
         // Explicit implementations keep their dotted name, the MethodImpl row binds them
-        if (ExplicitInterfaceMethod != null)
+        if (HasExplicitName)
             return method.Name!;
 
         return method.Name.MakeValidInSource();

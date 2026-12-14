@@ -90,7 +90,7 @@ public static class Pass50GenerateMethods
                         {
                             bodyBuilder.Add(OpCodes.Ldarg_0);
                             if (typeContext.OriginalType.IsInterface)
-                                bodyBuilder.Add(OpCodes.Castclass, imports.Il2CppObjectBase.ToTypeDefOrRef());
+                                bodyBuilder.Add(OpCodes.Call, imports.IL2CPP_InterfaceToObjectBase.Value);
                             bodyBuilder.Add(OpCodes.Call, imports.IL2CPP_Il2CppObjectBaseToPtrNotNull.Value);
                             bodyBuilder.Add(OpCodes.Pop);
                         }
@@ -201,7 +201,7 @@ public static class Pass50GenerateMethods
                     {
                         bodyBuilder.Add(OpCodes.Ldarg_0);
                         if (typeContext.OriginalType.IsInterface)
-                            bodyBuilder.Add(OpCodes.Castclass, imports.Il2CppObjectBase.ToTypeDefOrRef());
+                            bodyBuilder.Add(OpCodes.Call, imports.IL2CPP_InterfaceToObjectBase.Value);
                         bodyBuilder.Add(OpCodes.Call, imports.IL2CPP_Il2CppObjectBaseToPtr.Value);
                         if (methodRewriteContext.GenericInstantiationsStoreSelfSubstRef != null)
                             bodyBuilder.Add(OpCodes.Ldsfld,
@@ -253,6 +253,24 @@ public static class Pass50GenerateMethods
                     bodyBuilder.Add(OpCodes.Ldloca, exceptionLocal);
                     bodyBuilder.Add(OpCodes.Call, imports.IL2CPP_il2cpp_runtime_invoke.Value);
                     bodyBuilder.Add(OpCodes.Stloc, resultVar);
+
+                    // il2cpp got its own box of a struct passed as an interface, so the changes it made are copied back
+                    for (var i = 0; i < newMethod.Parameters.Count; i++)
+                    {
+                        var parameterType = originalMethod.Parameters[i].ParameterType;
+                        if (parameterType is TypeSpecificationSignature || !ILGeneratorEx.IsInterface(parameterType))
+                            continue;
+
+                        bodyBuilder.AddLoadArgument(argOffset + i);
+                        bodyBuilder.Add(OpCodes.Ldloc, argArray);
+                        bodyBuilder.Add(OpCodes.Ldc_I4, i);
+                        bodyBuilder.Add(OpCodes.Conv_U);
+                        bodyBuilder.Add(OpCodes.Sizeof, imports.Module.IntPtr().ToTypeDefOrRef());
+                        bodyBuilder.Add(OpCodes.Mul_Ovf_Un);
+                        bodyBuilder.Add(OpCodes.Add);
+                        bodyBuilder.Add(OpCodes.Ldind_I);
+                        bodyBuilder.Add(OpCodes.Call, imports.IL2CPP_UpdateStructFromBox.Value);
+                    }
 
                     bodyBuilder.Add(OpCodes.Ldloc, exceptionLocal);
                     bodyBuilder.Add(OpCodes.Call, imports.Il2CppException_RaiseExceptionIfNecessary.Value);

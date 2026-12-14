@@ -646,7 +646,7 @@ internal unsafe class Il2CppDetourMethodPatcher : MethodPatcher
         }
         else if (returnType.IsInterface)
         {
-            il.Emit(OpCodes.Castclass, typeof(Il2CppObjectBase));
+            il.Emit(OpCodes.Call, typeof(IL2CPP).GetMethod(nameof(IL2CPP.InterfaceToObjectBase))!);
             il.Emit(OpCodes.Call, ObjectBaseToPtrMethodInfo);
         }
     }

@@ -1716,7 +1716,7 @@ public static unsafe partial class ClassInjector
             else if (!directType.IsValueType)
             {
                 if (directType.IsInterface)
-                    body.Emit(OpCodes.Castclass, typeof(Il2CppObjectBase));
+                    body.Emit(OpCodes.Call, typeof(IL2CPP).GetMethod(nameof(IL2CPP.InterfaceToObjectBase))!);
                 body.Emit(OpCodes.Call, typeof(IL2CPP).GetMethod(nameof(IL2CPP.Il2CppObjectBaseToPtr))!);
             }
             if (!directType.IsValueType)
@@ -1767,7 +1767,7 @@ public static unsafe partial class ClassInjector
                 else if (!monoMethod.ReturnType.IsValueType)
                 {
                     if (monoMethod.ReturnType.IsInterface)
-                        body.Emit(OpCodes.Castclass, typeof(Il2CppObjectBase));
+                        body.Emit(OpCodes.Call, typeof(IL2CPP).GetMethod(nameof(IL2CPP.InterfaceToObjectBase))!);
                     body.Emit(OpCodes.Call, typeof(IL2CPP).GetMethod(nameof(IL2CPP.Il2CppObjectBaseToPtr))!);
                 }
             }

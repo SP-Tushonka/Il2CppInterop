@@ -8,8 +8,28 @@ Every interface method carries a default implementation that dispatches through 
 member on an interface typed value works the same as calling it on a class wrapper. When the runtime has
 to produce an interface typed value without a concrete wrapper, for example for a method return, an array
 element or `obj.Cast<IFoo>()`, it instantiates the nested `IFoo.Il2CppProxy` class. Every generated
-interface extends `IIl2CppObjectBase`, which exposes `Pointer`, `ObjectClass`, `WasCollected`, `Cast<T>()`
-and `TryCast<T>()`.
+interface extends `IIl2CppObjectBase`, which exposes `Pointer`, `ObjectClass`, `WasCollected`, `Cast<T>()`,
+`TryCast<T>()`, `Unbox<T>()` and `TryUnbox<T>()`.
+
+## Structs behind an interface
+
+Blittable structs (`Vector3` and friends) are plain CLR structs that declare their interfaces too, so they can be
+passed wherever the game takes the interface:
+
+```csharp
+IContainerResizeResult result = default(NoContainerResizeResult);
+```
+
+The game gets its own box with a copy of the struct. Changes it makes during the call are copied back. Changes it
+makes later to a box it kept are not.
+
+A struct that comes from the game as an interface is a proxy over the game's box. Calls through the interface reach
+that box, but C# does not see the struct type. `is` is always false and a direct cast throws. Use `TryUnbox<T>()` or
+`Unbox<T>()` to get a copy of the struct:
+
+```csharp
+if (value.TryUnbox<NoContainerResizeResult>(out var result))
+```
 
 ## Implementing an interface with an injected type
 
@@ -45,7 +65,6 @@ a base typed wrapper. Use the subclass wrapper or il2cpp reflection in that case
 
 Known caveats:
 
-* Blittable structs (`Vector3` and friends) are plain CLR structs and do not declare their interfaces.
 * Interface constraints on game generics are dropped, as before.
 * An interface typed value coming from the game is a proxy, not the concrete wrapper. Use
   `Cast<Player>()` when you need class members.

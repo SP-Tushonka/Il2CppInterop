@@ -34,6 +34,8 @@ public class RuntimeAssemblyReferences
     public Memoize<TypeSignature, IMethodDefOrRef> Il2CppArrayBase_set_Item { get; private set; }
     public Lazy<IMethodDefOrRef> IL2CPP_Il2CppObjectBaseToPtr { get; private set; }
     public Lazy<IMethodDefOrRef> IL2CPP_Il2CppObjectBaseToPtrNotNull { get; private set; }
+    public Lazy<IMethodDefOrRef> IL2CPP_InterfaceToObjectBase { get; private set; }
+    public Lazy<IMethodDefOrRef> IL2CPP_UpdateStructFromBox { get; private set; }
     public Lazy<IMethodDefOrRef> IL2CPP_Il2CppValueTypeToPtr { get; private set; }
     public Lazy<IMethodDefOrRef> IL2CPP_Il2CppStringToManaged { get; private set; }
     public Lazy<IMethodDefOrRef> IL2CPP_ManagedStringToIl2Cpp { get; private set; }
@@ -283,6 +285,14 @@ public class RuntimeAssemblyReferences
                 ResolveType("Il2CppInterop.Runtime.InteropTypes.Il2CppObjectBase"));
             return mr;
         });
+
+        IL2CPP_InterfaceToObjectBase = new Lazy<IMethodDefOrRef>(() =>
+            ReferenceCreator.CreateStaticMethodReference("InterfaceToObjectBase", ResolveType("Il2CppInterop.Runtime.InteropTypes.Il2CppObjectBase"),
+                ResolveType("Il2CppInterop.Runtime.IL2CPP").ToTypeDefOrRef(), Module.Object()));
+
+        IL2CPP_UpdateStructFromBox = new Lazy<IMethodDefOrRef>(() =>
+            ReferenceCreator.CreateStaticMethodReference("UpdateStructFromBox", Module.Void(),
+                ResolveType("Il2CppInterop.Runtime.IL2CPP").ToTypeDefOrRef(), Module.Object(), ResolveType("System.IntPtr")));
 
         IL2CPP_Il2CppValueTypeToPtr = new Lazy<IMethodDefOrRef>(() =>
         {

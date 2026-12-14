@@ -29,7 +29,7 @@ public static class Pass12FillTypedefs
         foreach (var assemblyContext in context.Assemblies)
             foreach (var typeContext in assemblyContext.Types)
             {
-                if (typeContext.OriginalType.IsEnum || typeContext.ComputedTypeSpecifics == TypeRewriteContext.TypeSpecifics.BlittableStruct)
+                if (typeContext.OriginalType.IsEnum)
                     continue;
 
                 if (typeContext.OriginalType.IsInterface)
@@ -37,12 +37,11 @@ public static class Pass12FillTypedefs
                     typeContext.NewType.BaseType = null;
                     typeContext.NewType.Interfaces.Add(new InterfaceImplementation(assemblyContext.Imports.IIl2CppObjectBase.ToTypeDefOrRef()));
                 }
-                else
+                else if (typeContext.ComputedTypeSpecifics != TypeRewriteContext.TypeSpecifics.BlittableStruct)
                 {
                     typeContext.NewType.BaseType = assemblyContext.RewriteTypeRef(typeContext.OriginalType.BaseType!);
                 }
 
-                // Blittable structs have no object to dispatch on, so only object backed types keep their interfaces
                 foreach (var interfaceImplementation in typeContext.OriginalType.Interfaces)
                 {
                     var resolvedInterface = interfaceImplementation.Interface?.Resolve();

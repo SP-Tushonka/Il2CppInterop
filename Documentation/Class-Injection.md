@@ -141,7 +141,32 @@ class Injected: Il2CppSystem.Object {
 
 ## Fields injection
 
-> TODO: Describe how field injection works based on [#24](https://github.com/BepInEx/Il2CppAssemblyUnhollower/pull/24)
+Il2cpp only sees fields declared as `Il2CppValueField<T>`, `Il2CppReferenceField<T>` or `Il2CppStringField`. Ordinary C#
+fields and properties stay on the managed side, so game code that fills an object by reflection, such as Json.NET,
+never sets them.
+
+## Il2cpp attributes
+
+`[Il2CppAttribute<T>]` puts an il2cpp attribute on an injected class or one of its injected fields. `T` is the generated
+wrapper of the attribute, the arguments go to the il2cpp constructor whose parameters accept them. Il2cpp reflection
+reports the attribute to the game, the engine reads the ones on classes.
+
+```c#
+[Il2CppAttribute<Newtonsoft.Json.JsonObjectAttribute>]
+public class MyItem : Item
+{
+    [Il2CppAttribute<ComponentAttribute>]
+    public readonly Il2CppReferenceField<FoldableComponent> Foldable;
+
+    [Il2CppAttribute<Newtonsoft.Json.JsonPropertyAttribute>("folded_slot")]
+    public Il2CppStringField FoldedSlot;
+
+    public MyItem(IntPtr ptr) : base(ptr) { }
+}
+```
+
+Reading them through il2cpp reflection needs Windows x64. The named properties of an attribute (`[Attribute(Name = x)]`)
+can not be set.
 
 ## Current limitations
 

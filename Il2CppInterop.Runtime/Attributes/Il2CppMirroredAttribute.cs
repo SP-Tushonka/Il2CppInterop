@@ -1,5 +1,6 @@
 using System;
 using System.Reflection;
+using Il2CppInterop.Runtime.Injection;
 using Il2CppInterop.Runtime.InteropTypes;
 
 namespace Il2CppInterop.Runtime.Attributes;
@@ -41,6 +42,12 @@ public abstract class Il2CppMirroredAttribute : Attribute
         _constructorArguments = fieldValues;
     }
 
+    private protected Il2CppMirroredAttribute(Type il2CppAttributeType, object?[] constructorArguments)
+    {
+        Il2CppAttributeType = il2CppAttributeType;
+        _constructorArguments = constructorArguments;
+    }
+
     /// <summary>
     ///     Generated wrapper of the il2cpp attribute class this attribute stands for
     /// </summary>
@@ -56,8 +63,10 @@ public abstract class Il2CppMirroredAttribute : Attribute
     {
         if (_fieldNames != null)
             return CreateFromFields(_fieldNames);
+        if (_constructorParameters == null)
+            return CreateFromArguments();
 
-        var constructor = Il2CppAttributeType.GetConstructor(_constructorParameters!)
+        var constructor = Il2CppAttributeType.GetConstructor(_constructorParameters)
                           ?? throw new MissingMethodException($"{Il2CppAttributeType} has no constructor taking ({string.Join<Type>(", ", _constructorParameters)})");
 
         var arguments = new object?[_constructorArguments.Length];
@@ -78,6 +87,23 @@ public abstract class Il2CppMirroredAttribute : Attribute
         }
     }
 
+    private Il2CppObjectBase Allocate(out IntPtr klass)
+    {
+        klass = Il2CppClassPointerStore.GetNativeClassPointer(Il2CppAttributeType);
+        if (klass == IntPtr.Zero)
+            throw new TypeLoadException($"{Il2CppAttributeType} has no il2cpp class");
+
+        return (Il2CppObjectBase)Activator.CreateInstance(Il2CppAttributeType, IL2CPP.il2cpp_object_new(klass))!;
+    }
+
+    private Il2CppObjectBase CreateFromArguments()
+    {
+        var attribute = Allocate(out var klass);
+        var arguments = Array.ConvertAll(_constructorArguments, argument => argument is Type type ? Il2CppType.From(type) : argument);
+        ClassInjector.InvokeConstructor(attribute, klass, arguments);
+        return attribute;
+    }
+
     /// <summary>
     ///     Allocate the il2cpp attribute without a constructor and store the arguments in its fields
     /// </summary>
@@ -85,11 +111,7 @@ public abstract class Il2CppMirroredAttribute : Attribute
     /// <returns>Wrapper of the new il2cpp attribute</returns>
     private Il2CppObjectBase CreateFromFields(string[] fieldNames)
     {
-        var klass = Il2CppClassPointerStore.GetNativeClassPointer(Il2CppAttributeType);
-        if (klass == IntPtr.Zero)
-            throw new TypeLoadException($"{Il2CppAttributeType} has no il2cpp class");
-
-        var attribute = (Il2CppObjectBase)Activator.CreateInstance(Il2CppAttributeType, IL2CPP.il2cpp_object_new(klass))!;
+        var attribute = Allocate(out _);
         for (var i = 0; i < fieldNames.Length; i++)
         {
             var field = Il2CppAttributeType.GetProperty(fieldNames[i], BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)

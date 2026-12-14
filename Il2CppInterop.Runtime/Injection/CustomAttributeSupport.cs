@@ -1,13 +1,10 @@
 using System;
 using System.Collections.Concurrent;
-using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Runtime.InteropServices;
-using System.Threading;
 using Il2CppInterop.Common;
 using Il2CppInterop.Runtime.Attributes;
-using Il2CppInterop.Runtime.InteropTypes.Arrays;
 using Microsoft.Extensions.Logging;
 
 namespace Il2CppInterop.Runtime.Injection;
@@ -15,7 +12,7 @@ namespace Il2CppInterop.Runtime.Injection;
 /// <summary>
 ///     Reports the <see cref="Il2CppMirroredAttribute" />s of injected classes to the engine. Unity reads class attributes
 ///     such as RequireComponent through the il2cpp custom attribute exports, which know nothing of injected classes.
-///     Only the engine's pointers to those exports are swapped, il2cpp's own reflection is left alone
+///     Only the engine's pointers to those exports are swapped. <see cref="ReflectedAttributes" /> covers game code
 /// </summary>
 internal static unsafe class CustomAttributeSupport
 {
@@ -36,12 +33,9 @@ internal static unsafe class CustomAttributeSupport
     /// <summary>
     ///     Attributes of one injected class and the handle the engine is given for them
     /// </summary>
-    private sealed class ClassAttributes(Type type, Il2CppMirroredAttribute[] mirrors)
+    private sealed class ClassAttributes(Type type, Il2CppMirroredAttribute[] mirrors) : MirroredAttributes(type.ToString(), mirrors)
     {
-        public readonly Type Type = type;
-        public readonly Il2CppMirroredAttribute[] Mirrors = mirrors;
         public readonly IntPtr Handle = Marshal.AllocHGlobal(1);
-        public IntPtr[]? Objects;
     }
 
     /// <summary>
@@ -56,7 +50,7 @@ internal static unsafe class CustomAttributeSupport
             if (s_PendingComponents.TryRemove(type, out _))
                 KeepScriptIfComponent(type);
 
-            var mirrors = Attribute.GetCustomAttributes(type, typeof(Il2CppMirroredAttribute), false).Cast<Il2CppMirroredAttribute>().ToArray();
+            var mirrors = MirroredAttributes.Of(type);
             if (mirrors.Length == 0 || !EnsurePatched())
                 return;
 
@@ -183,7 +177,7 @@ internal static unsafe class CustomAttributeSupport
     private static IntPtr HasAttr(IntPtr handle, IntPtr attributeClass, IntPtr a2, IntPtr a3)
     {
         if (s_ByHandle.TryGetValue(handle, out var attributes))
-            return Find(attributes, attributeClass) != IntPtr.Zero ? 1 : 0;
+            return attributes.Find(attributeClass) != IntPtr.Zero ? 1 : 0;
         return Forward(HasAttrIndex, handle, attributeClass, a2, a3);
     }
 
@@ -191,98 +185,23 @@ internal static unsafe class CustomAttributeSupport
     private static IntPtr GetAttr(IntPtr handle, IntPtr attributeClass, IntPtr a2, IntPtr a3)
     {
         if (s_ByHandle.TryGetValue(handle, out var attributes))
-            return Find(attributes, attributeClass);
+            return attributes.Find(attributeClass);
         return Forward(GetAttrIndex, handle, attributeClass, a2, a3);
     }
 
     [UnmanagedCallersOnly]
     private static IntPtr Construct(IntPtr handle, IntPtr a1, IntPtr a2, IntPtr a3)
     {
-        if (!s_ByHandle.TryGetValue(handle, out var attributes))
-            return Forward(ConstructIndex, handle, a1, a2, a3);
-
-        try
-        {
-            var objects = Materialize(attributes);
-            var array = new Il2CppReferenceArray<Il2CppSystem.Object>(objects.Length);
-            for (var i = 0; i < objects.Length; i++)
-                array[i] = new Il2CppSystem.Object(objects[i]);
-            return array.Pointer;
-        }
-        catch (Exception exception)
-        {
-            Logger.Instance.LogError("Could not list the il2cpp attributes of {Type}: {Exception}", attributes.Type, exception);
-            return IntPtr.Zero;
-        }
+        if (s_ByHandle.TryGetValue(handle, out var attributes))
+            return attributes.List(IntPtr.Zero);
+        return Forward(ConstructIndex, handle, a1, a2, a3);
     }
 
     [UnmanagedCallersOnly]
     private static IntPtr ClassHasAttribute(IntPtr klass, IntPtr attributeClass, IntPtr a2, IntPtr a3)
     {
         if (klass != IntPtr.Zero && s_ByClass.TryGetValue(klass, out var attributes))
-            return Find(attributes, attributeClass) != IntPtr.Zero ? 1 : 0;
+            return attributes.Find(attributeClass) != IntPtr.Zero ? 1 : 0;
         return Forward(ClassHasAttributeIndex, klass, attributeClass, a2, a3);
-    }
-
-    /// <summary>
-    ///     Find the first attribute of a class that is the given attribute class or derives from it
-    /// </summary>
-    /// <param name="attributes">Attributes of an injected class</param>
-    /// <param name="attributeClass">Il2cpp attribute class asked for</param>
-    /// <returns>The il2cpp attribute object, zero when there is none</returns>
-    private static IntPtr Find(ClassAttributes attributes, IntPtr attributeClass)
-    {
-        try
-        {
-            foreach (var attribute in Materialize(attributes))
-            {
-                if (IL2CPP.il2cpp_class_is_assignable_from(attributeClass, IL2CPP.il2cpp_object_get_class(attribute)))
-                    return attribute;
-            }
-        }
-        catch (Exception exception)
-        {
-            Logger.Instance.LogError("Could not search the il2cpp attributes of {Type}: {Exception}", attributes.Type, exception);
-        }
-
-        return IntPtr.Zero;
-    }
-
-    /// <summary>
-    ///     Build the il2cpp attribute objects of a class on first use, by then the classes their arguments name are
-    ///     injected too. An attribute that fails is logged once and left out
-    /// </summary>
-    /// <param name="attributes">Attributes of an injected class</param>
-    /// <returns>Il2cpp attribute objects, each kept alive by a gc handle</returns>
-    private static IntPtr[] Materialize(ClassAttributes attributes)
-    {
-        var objects = Volatile.Read(ref attributes.Objects);
-        if (objects != null)
-            return objects;
-
-        lock (attributes)
-        {
-            if (attributes.Objects != null)
-                return attributes.Objects;
-
-            var created = new List<IntPtr>();
-            foreach (var mirror in attributes.Mirrors)
-            {
-                try
-                {
-                    var pointer = mirror.CreateIl2CppAttribute().Pointer;
-                    IL2CPP.il2cpp_gchandle_new(pointer, false);
-                    created.Add(pointer);
-                }
-                catch (Exception exception)
-                {
-                    Logger.Instance.LogError("Could not create {Attribute} for {Type}: {Exception}", mirror.Il2CppAttributeType, attributes.Type, exception);
-                }
-            }
-
-            objects = created.ToArray();
-            Volatile.Write(ref attributes.Objects, objects);
-            return objects;
-        }
     }
 }

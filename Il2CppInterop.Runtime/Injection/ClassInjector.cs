@@ -661,6 +661,7 @@ public static unsafe partial class ClassInjector
         InjectorHelpers.AddTypeToLookup(type, classPointer.Pointer);
         InjectedScriptNames.EnsurePatched();
         CustomAttributeSupport.Register(type, classPointer.Pointer);
+        ReflectedAttributes.Register(type, classPointer.Pointer, fieldsToInject, (IntPtr)il2cppFields);
         if (sealedBase != null)
             SealedBases.Register(sealedBase, classPointer.Pointer, type);
 

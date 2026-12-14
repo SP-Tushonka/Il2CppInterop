@@ -33,7 +33,7 @@ public static unsafe partial class ClassInjector
         InvokeConstructor(instance, Il2CppClassPointerStore<TBase>.NativeClassPtr, arguments);
     }
 
-    private static void InvokeConstructor(Il2CppObjectBase instance, IntPtr klass, object?[] arguments)
+    internal static void InvokeConstructor(Il2CppObjectBase instance, IntPtr klass, object?[] arguments)
     {
         if (klass == IntPtr.Zero)
             throw new ArgumentException("The base class has no il2cpp class pointer");

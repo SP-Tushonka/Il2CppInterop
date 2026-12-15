@@ -200,13 +200,15 @@ public static unsafe partial class ClassInjector
 
     public static void RegisterTypeInIl2Cpp(Type type, RegisterTypeOptions options)
     {
-        t_RegistrationDepth++;
+        t_Registering ??= [];
+        t_Registering.Add(type);
         try
         {
             RegisterTypeInIl2CppInternal(type, options);
         }
         catch (Exception exception)
         {
+            t_WaitingTypes = null;
             if (type != null)
             {
                 lock (InjectedTypes) InjectedTypes.Remove(type.FullName);
@@ -216,13 +218,133 @@ public static unsafe partial class ClassInjector
         }
         finally
         {
-            t_RegistrationDepth--;
+            t_Registering.RemoveAt(t_Registering.Count - 1);
         }
+
+        if (t_Registering.Count == 0)
+            FillWaitingTypes();
     }
 
     // Inside a registration the class is still being built, registering it on first use there would drop the caller's options
     [ThreadStatic]
-    private static int t_RegistrationDepth;
+    private static List<Type>? t_Registering;
+
+    [ThreadStatic]
+    private static List<WaitingType>? t_WaitingTypes;
+
+    private readonly record struct WaitingType(Type Type, IntPtr Target);
+
+    // A class can use itself or a class that derives from it. Those have no il2cpp type until it is registered
+    private static void FillWaitingTypes()
+    {
+        var waitingTypes = t_WaitingTypes;
+        t_WaitingTypes = null;
+        if (waitingTypes == null)
+            return;
+
+        foreach (var waiting in waitingTypes)
+        {
+            try
+            {
+                RegisterUsedClasses(waiting.Type);
+                var type = UnityVersionHandler.Wrap((Il2CppTypeStruct*)IL2CPP.il2cpp_class_get_type(Il2CppClassPointerStore.GetNativeClassPointer(waiting.Type)));
+                var target = UnityVersionHandler.Wrap((Il2CppTypeStruct*)waiting.Target);
+                target.Data = type.Data;
+                target.Type = type.Type;
+            }
+            catch (Exception exception)
+            {
+                Logger.Instance.LogWarning("{Type} could not be registered, il2cpp sees its base class instead: {Exception}", waiting.Type, exception);
+            }
+        }
+    }
+
+    private static void RegisterUsedClasses(Type type)
+    {
+        if (!IsUnregistered(type))
+            RegisterGenericArguments(type);
+        else if (!IsWaiting(type))
+            RegisterTypeInIl2Cpp(type);
+    }
+
+    private static void RegisterGenericArguments(Type type)
+    {
+        if (type.IsByRef)
+            type = type.GetElementType()!;
+        if (!IsIl2CppGeneric(type))
+            return;
+
+        foreach (var argument in type.GetGenericArguments())
+            RegisterUsedClasses(argument);
+    }
+
+    private static bool IsUnregistered(Type type)
+    {
+        return type.IsClass && !type.IsGenericType && !type.IsGenericParameter && typeof(Il2CppObjectBase).IsAssignableFrom(type)
+               && Il2CppClassPointerStore.GetNativeClassPointer(type) == IntPtr.Zero && !IsGeneratedType(type);
+    }
+
+    private static bool IsWaiting(Type type)
+    {
+        for (var current = type; current != null; current = current.BaseType)
+        {
+            if (t_Registering!.Contains(current))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool IsIl2CppGeneric(Type type)
+    {
+        if (!type.IsGenericType)
+            return false;
+
+        var definition = type.GetGenericTypeDefinition();
+        return definition.Assembly == typeof(ClassInjector).Assembly || IsGeneratedType(definition);
+    }
+
+    // Asking for List<T> while T has no il2cpp class breaks that list for the rest of the session. The same type with the
+    // game's base class in place of T has the same size
+    private static Type StandIn(Type type)
+    {
+        if (IsUnregistered(type))
+            return StandIn(type.BaseType!);
+        if (!IsIl2CppGeneric(type))
+            return type;
+
+        var arguments = type.GetGenericArguments();
+        var isChanged = false;
+        for (var i = 0; i < arguments.Length; i++)
+        {
+            var standIn = StandIn(arguments[i]);
+            isChanged |= standIn != arguments[i];
+            arguments[i] = standIn;
+        }
+
+        return isChanged ? type.GetGenericTypeDefinition().MakeGenericType(arguments) : type;
+    }
+
+    private static Il2CppTypeStruct* GetMethodType(Type type, bool isByRef = false)
+    {
+        var standIn = StandIn(type);
+        var il2CppType = (Il2CppTypeStruct*)IL2CPP.il2cpp_class_get_type(Il2CppClassPointerStore.GetNativeClassPointer(standIn));
+        // Other unregistered classes stay out because the plugin may still register them with options
+        var isWaiting = standIn != type && (type.IsGenericType || t_Registering?.Contains(type) == true);
+        if (!isWaiting && !isByRef)
+            return il2CppType;
+
+        var source = UnityVersionHandler.Wrap(il2CppType);
+        var copy = UnityVersionHandler.NewType();
+        copy.Data = source.Data;
+        copy.Attrs = source.Attrs;
+        copy.Type = source.Type;
+        copy.ByRef = isByRef;
+        copy.Pinned = source.Pinned;
+        if (isWaiting)
+            (t_WaitingTypes ??= []).Add(new WaitingType(type, copy.Pointer));
+        return copy.TypePointer;
+    }
 
     /// <summary>
     ///     Register a managed subclass where using it unregistered used to fail, so AddComponent and new work without an
@@ -231,7 +353,7 @@ public static unsafe partial class ClassInjector
     /// <param name="type">Type whose class pointer is still unset</param>
     internal static void RegisterOnFirstUse(Type type)
     {
-        if (t_RegistrationDepth > 0 || !type.IsClass || type.IsGenericType || !typeof(Il2CppObjectBase).IsAssignableFrom(type) || IsGeneratedType(type))
+        if (t_Registering?.Count > 0 || !type.IsClass || type.IsGenericType || !typeof(Il2CppObjectBase).IsAssignableFrom(type) || IsGeneratedType(type))
             return;
 
         try
@@ -327,6 +449,13 @@ public static unsafe partial class ClassInjector
         var eligibleMethods = type.GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly).Where(IsMethodEligible).ToArray();
         var abstractMethods = eligibleMethods.Where(x => x.IsAbstract).ToArray();
 
+        foreach (var method in eligibleMethods)
+        {
+            RegisterGenericArguments(method.ReturnType);
+            foreach (var parameter in method.GetParameters())
+                RegisterGenericArguments(parameter.ParameterType);
+        }
+
         // The abstract methods get a vtable slot each, leaving them out of the allocation corrupts the heap past the class
         var classPointer = UnityVersionHandler.NewClass(baseClassPointer.VTableCount + interfaceFunctionCount + abstractMethods.Length);
 
@@ -389,7 +518,9 @@ public static unsafe partial class ClassInjector
             if (fieldsToInject[i].IsDefined(typeof(Il2CppFieldNameAttribute), false))
                 fieldAttributes = (fieldAttributes & ~FieldAttributes.FieldAccessMask) | FieldAttributes.Public;
 
-            var fieldInfoClass = Il2CppClassPointerStore.GetNativeClassPointer(fieldType);
+            RegisterUsedClasses(fieldType);
+            var standIn = StandIn(fieldType);
+            var fieldInfoClass = Il2CppClassPointerStore.GetNativeClassPointer(standIn);
             if (fieldInfoClass == IntPtr.Zero)
                 throw new Exception($"Type {fieldType} in {type}.{fieldsToInject[i].Name} doesn't exist in Il2Cpp");
 
@@ -405,7 +536,10 @@ public static unsafe partial class ClassInjector
                 duplicatedType.ByRef = classType.ByRef;
                 duplicatedType.Pinned = classType.Pinned;
 
-                _injectedFieldTypes[(fieldType, fieldAttributes)] = duplicatedType.Pointer;
+                if (standIn == fieldType)
+                    _injectedFieldTypes[(fieldType, fieldAttributes)] = duplicatedType.Pointer;
+                else
+                    (t_WaitingTypes ??= []).Add(new WaitingType(fieldType, duplicatedType.Pointer));
                 fieldTypePtr = duplicatedType.Pointer;
             }
 
@@ -861,7 +995,7 @@ public static unsafe partial class ClassInjector
             IntPtr candidateClass;
             try
             {
-                candidateClass = Il2CppClassPointerStore.GetNativeClassPointer(parameters[i].ParameterType);
+                candidateClass = Il2CppClassPointerStore.GetNativeClassPointer(StandIn(parameters[i].ParameterType));
             }
             catch (Exception)
             {
@@ -895,7 +1029,7 @@ public static unsafe partial class ClassInjector
 
     private static bool IsIl2CppInterface(Type type)
     {
-        return type.IsInterface && !type.ContainsGenericParameters && Il2CppClassPointerStore.GetNativeClassPointer(type) != IntPtr.Zero;
+        return type.IsInterface && !type.ContainsGenericParameters && Il2CppClassPointerStore.GetNativeClassPointer(StandIn(type)) != IntPtr.Zero;
     }
 
     // Interfaces the type adds on top of its base class, the base's own are already in the il2cpp class it derives from
@@ -1230,16 +1364,7 @@ public static unsafe partial class ClassInjector
                         var elementType = parameterType.GetElementType();
                         if (!elementType.IsGenericParameter)
                         {
-                            var elemType = UnityVersionHandler.Wrap(
-                                (Il2CppTypeStruct*)IL2CPP.il2cpp_class_get_type(
-                                    Il2CppClassPointerStore.GetNativeClassPointer(elementType)));
-                            var refType = UnityVersionHandler.NewType();
-                            refType.Data = elemType.Data;
-                            refType.Attrs = elemType.Attrs;
-                            refType.Type = elemType.Type;
-                            refType.ByRef = true;
-                            refType.Pinned = elemType.Pinned;
-                            param.ParameterType = refType.TypePointer;
+                            param.ParameterType = GetMethodType(elementType, true);
                         }
                         else
                         {
@@ -1251,9 +1376,7 @@ public static unsafe partial class ClassInjector
                     }
                     else
                     {
-                        param.ParameterType =
-                            (Il2CppTypeStruct*)IL2CPP.il2cpp_class_get_type(
-                                Il2CppClassPointerStore.GetNativeClassPointer(parameterType));
+                        param.ParameterType = GetMethodType(parameterType);
                     }
                 }
                 else
@@ -1284,9 +1407,7 @@ public static unsafe partial class ClassInjector
 
         if (!monoMethod.ReturnType.IsGenericParameter)
         {
-            converted.ReturnType =
-                (Il2CppTypeStruct*)IL2CPP.il2cpp_class_get_type(
-                    Il2CppClassPointerStore.GetNativeClassPointer(monoMethod.ReturnType));
+            converted.ReturnType = GetMethodType(monoMethod.ReturnType);
         }
         else
         {

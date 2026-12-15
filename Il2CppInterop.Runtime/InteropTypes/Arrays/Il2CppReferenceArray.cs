@@ -13,7 +13,7 @@ public class Il2CppReferenceArray<T> : Il2CppArrayBase<T> where T : class?
     static Il2CppReferenceArray()
     {
         ourElementTypeSize = IntPtr.Size;
-        var nativeClassPtr = Il2CppClassPointerStore<T>.NativeClassPtr;
+        var nativeClassPtr = Il2CppClassPointerStore.GenericArgumentPointer<T>();
         if (nativeClassPtr == IntPtr.Zero) return;
         uint align = 0;
         if (IL2CPP.il2cpp_class_is_valuetype(nativeClassPtr))

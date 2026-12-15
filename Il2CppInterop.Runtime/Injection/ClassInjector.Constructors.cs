@@ -41,7 +41,7 @@ public static unsafe partial class ClassInjector
         for (var i = 0; i < arguments.Length; i++)
             arguments[i] = WrapManagedArray(arguments[i]);
 
-        var constructor = FindConstructor(klass, arguments);
+        var (constructor, parameters) = FindConstructor(klass, arguments);
         if (constructor == IntPtr.Zero)
             throw new MissingMethodException($"{IL2CPP.il2cpp_class_get_name_(klass)} has no constructor taking ({string.Join(", ", Array.ConvertAll(arguments, DescribeArgument))})");
 
@@ -52,7 +52,7 @@ public static unsafe partial class ClassInjector
         try
         {
             for (var i = 0; i < arguments.Length; i++)
-                nativeArguments[i] = MarshalArgument(arguments[i], pinned);
+                nativeArguments[i] = MarshalArgument(parameters[i], arguments[i], pinned);
 
             var exception = IntPtr.Zero;
             IL2CPP.il2cpp_runtime_invoke(constructor, instance.Pointer, (void**)nativeArguments, ref exception);
@@ -99,21 +99,21 @@ public static unsafe partial class ClassInjector
 
     private static readonly ConcurrentDictionary<IntPtr, (IntPtr Method, IntPtr[] Parameters)[]> Constructors = new();
 
-    private static IntPtr FindConstructor(IntPtr klass, object?[] arguments)
+    private static (IntPtr Method, IntPtr[] Parameters) FindConstructor(IntPtr klass, object?[] arguments)
     {
-        foreach (var (method, parameters) in Constructors.GetOrAdd(klass, ListConstructors))
+        foreach (var constructor in Constructors.GetOrAdd(klass, ListConstructors))
         {
-            if (parameters.Length != arguments.Length)
+            if (constructor.Parameters.Length != arguments.Length)
                 continue;
 
             var matches = true;
             for (var i = 0; i < arguments.Length && matches; i++)
-                matches = ArgumentMatches(parameters[i], arguments[i]);
+                matches = ArgumentMatches(constructor.Parameters[i], arguments[i]);
             if (matches)
-                return method;
+                return constructor;
         }
 
-        return IntPtr.Zero;
+        return default;
     }
 
     private static (IntPtr Method, IntPtr[] Parameters)[] ListConstructors(IntPtr klass)
@@ -150,7 +150,7 @@ public static unsafe partial class ClassInjector
     }
 
     // il2cpp_runtime_invoke wants object pointers for reference types and pointers to the raw data for value types
-    private static IntPtr MarshalArgument(object? argument, List<GCHandle> pinned)
+    private static IntPtr MarshalArgument(IntPtr parameterClass, object? argument, List<GCHandle> pinned)
     {
         switch (argument)
         {
@@ -160,7 +160,7 @@ public static unsafe partial class ClassInjector
                 return IL2CPP.ManagedStringToIl2Cpp(text);
             case Il2CppObjectBase wrapped:
                 var pointer = wrapped.Pointer;
-                return IL2CPP.il2cpp_class_is_valuetype(IL2CPP.il2cpp_object_get_class(pointer)) ? IL2CPP.il2cpp_object_unbox(pointer) : pointer;
+                return IL2CPP.il2cpp_class_is_valuetype(parameterClass) ? IL2CPP.il2cpp_object_unbox(pointer) : pointer;
             default:
                 if (!argument.GetType().IsValueType)
                     throw new ArgumentException($"{argument.GetType()} cannot be passed to an il2cpp constructor");
@@ -175,7 +175,10 @@ public static unsafe partial class ClassInjector
 
                 var handle = GCHandle.Alloc(value, GCHandleType.Pinned);
                 pinned.Add(handle);
-                return handle.AddrOfPinnedObject();
+                var data = handle.AddrOfPinnedObject();
+                return IL2CPP.il2cpp_class_is_valuetype(parameterClass)
+                    ? data
+                    : IL2CPP.il2cpp_value_box(Il2CppClassPointerStore.GetNativeClassPointer(argument.GetType()), data);
         }
     }
 }

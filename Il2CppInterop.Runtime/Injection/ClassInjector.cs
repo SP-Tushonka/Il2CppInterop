@@ -116,13 +116,27 @@ public static unsafe partial class ClassInjector
 
     private static (FieldInfo Field, ConstructorInfo Constructor)[] FindDerivedFields(Type type)
     {
-        return type
-            .GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly)
-            .Where(IsFieldEligible)
+        return FindInjectedFields(type)
             .Select(field => (field, field.FieldType.GetConstructor(
                 BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null,
                 [typeof(Il2CppObjectBase), typeof(string)], [])!))
             .ToArray();
+    }
+
+    // Reflection on a derived type leaves out the private fields of its bases
+    private static FieldInfo[] FindInjectedFields(Type type)
+    {
+        var fields = new List<FieldInfo>();
+        for (var current = type; current != null && current != typeof(Il2CppObjectBase); current = current.BaseType)
+        {
+            foreach (var field in current.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
+            {
+                if (IsFieldEligible(field))
+                    fields.Add(field);
+            }
+        }
+
+        return fields.ToArray();
     }
 
     private static int AlignOffset(int offset, int alignment)
@@ -424,12 +438,8 @@ public static unsafe partial class ClassInjector
 
         methodPointerArray[0] = ConvertStaticMethod(FinalizeDelegate, "Finalize", classPointer);
         var finalizeMethod = UnityVersionHandler.Wrap(methodPointerArray[0]);
-        var fieldsToInitialize = type
-            .GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
-            .Where(IsFieldEligible)
-            .ToArray();
 
-        if (!type.IsAbstract) methodPointerArray[1] = ConvertStaticMethod(CreateEmptyCtor(type, fieldsToInitialize), ".ctor", classPointer);
+        if (!type.IsAbstract) methodPointerArray[1] = ConvertStaticMethod(CreateEmptyCtor(type, FindInjectedFields(type)), ".ctor", classPointer);
         var infos = new Dictionary<(string, int, bool), int>(eligibleMethods.Length);
         for (var i = 0; i < eligibleMethods.Length; i++)
         {

@@ -211,6 +211,11 @@ internal class InteropAssemblyGeneratorRunner : IRunner
             {
                 Pass81FillUnstrippedMethodBodies.DoPass(rewriteContext);
             }
+
+            using (new TimingCookie("Marking unstripped methods"))
+            {
+                PassSptUnstrippedMarks.DoPass();
+            }
         }
         else
         {
@@ -244,6 +249,11 @@ internal class InteropAssemblyGeneratorRunner : IRunner
         using (new TimingCookie("Marking inlined methods"))
         {
             PassSptInlineMarks.DoPass(rewriteContext);
+        }
+
+        using (new TimingCookie("Marking shared method bodies"))
+        {
+            PassSptSharedBodyMarks.DoPass(rewriteContext);
         }
 
         using (new TimingCookie("Writing xref cache"))

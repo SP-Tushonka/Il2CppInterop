@@ -295,8 +295,12 @@ public static class PassSptInlineMarks
         if (!methodsByRva.TryGetValue(rva, out var methods))
             return $"sub_{rva:X}";
 
+        return Describe(methods[0]);
+    }
+
+    internal static string Describe(MethodRewriteContext method)
+    {
         // Overloads share an interop name, so the parameters tell them apart
-        var method = methods[0];
         var parameters = string.Join(", ", method.NewMethod.Parameters.Select(parameter => parameter.ParameterType.Name));
         return $"{method.DeclaringType.NewType.FullName}.{method.NewMethod.Name}({parameters})";
     }

@@ -85,6 +85,9 @@ public class RuntimeAssemblyReferences
     public Lazy<IMethodDefOrRef> CallerCountAttributector { get; private set; }
     public Lazy<IMethodDefOrRef> CachedScanResultsAttributector { get; private set; }
     public Lazy<IMethodDefOrRef> InlinedIntoAttributector { get; private set; }
+    public Lazy<IMethodDefOrRef> SharedBodyAttributector { get; private set; }
+    public Lazy<IMethodDefOrRef> UnstrippedAttributector { get; private set; }
+    public Lazy<IMethodDefOrRef> FieldAccessorAttributector { get; private set; }
     public Lazy<IMethodDefOrRef> Il2CppSystemDelegateCombine { get; private set; }
     public Lazy<IMethodDefOrRef> Il2CppSystemDelegateRemove { get; private set; }
     public Lazy<IMethodDefOrRef> Il2CppSystemRuntimeTypeHandleGetRuntimeTypeHandle { get; private set; }
@@ -605,6 +608,19 @@ public class RuntimeAssemblyReferences
             ReferenceCreator.CreateInstanceMethodReference(".ctor", Module.Void(),
                 Module.DefaultImporter.ImportType(typeof(InlinedIntoAttribute)), Module.String().MakeSzArrayType(),
                 Module.Int(), Module.Int(), Module.String()));
+
+        SharedBodyAttributector = new Lazy<IMethodDefOrRef>(() =>
+            ReferenceCreator.CreateInstanceMethodReference(".ctor", Module.Void(),
+                Module.DefaultImporter.ImportType(typeof(SharedBodyAttribute)), Module.String().MakeSzArrayType(),
+                Module.Int()));
+
+        UnstrippedAttributector = new Lazy<IMethodDefOrRef>(() =>
+            ReferenceCreator.CreateInstanceMethodReference(".ctor", Module.Void(),
+                Module.DefaultImporter.ImportType(typeof(UnstrippedAttribute)), Module.Bool()));
+
+        FieldAccessorAttributector = new Lazy<IMethodDefOrRef>(() =>
+            ReferenceCreator.CreateInstanceMethodReference(".ctor", Module.Void(),
+                Module.DefaultImporter.ImportType(typeof(FieldAccessorAttribute))));
 
         Il2CppSystemDelegateCombine = new Lazy<IMethodDefOrRef>(() =>
             Module.DefaultImporter.ImportMethod(globalCtx.GetAssemblyByName("mscorlib").NewAssembly.ManifestModule!

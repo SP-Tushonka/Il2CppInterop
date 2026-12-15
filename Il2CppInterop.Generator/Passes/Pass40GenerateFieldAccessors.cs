@@ -27,6 +27,8 @@ public static class Pass40GenerateFieldAccessors
                         ? PropertySignature.CreateStatic(propertyType)
                         : PropertySignature.CreateInstance(propertyType);
                     var property = new PropertyDefinition(unmangleFieldName, PropertyAttributes.None, signature);
+                    property.CustomAttributes.Add(new CustomAttribute(
+                        (ICustomAttributeType)assemblyContext.Imports.FieldAccessorAttributector.Value, new CustomAttributeSignature()));
                     typeContext.NewType.Properties.Add(property);
 
                     FieldAccessorGenerator.MakeGetter(field, fieldContext, property, assemblyContext.Imports);

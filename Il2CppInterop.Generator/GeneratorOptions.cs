@@ -47,6 +47,9 @@ public class GeneratorOptions
     // SPT addition, methods whose code the compiler copied into other functions get [InlinedInto] naming those functions
     public bool InlineMarks { get; set; } = true;
 
+    // SPT addition. Methods that share their native code with other methods get [SharedBody] with the names of some of them
+    public bool SharedBodyMarks { get; set; } = true;
+
     public PrefixMode Il2CppPrefixMode { get; set; } = PrefixMode.OptIn;
     public HashSet<string> NamespacesAndAssembliesToPrefix { get; } =
         new() { "System", "mscorlib", "Microsoft", "Mono", "I18N" };

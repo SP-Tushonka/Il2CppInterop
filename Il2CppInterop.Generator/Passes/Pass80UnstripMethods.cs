@@ -4,6 +4,7 @@ using AsmResolver.PE.DotNet.Metadata.Tables;
 using Il2CppInterop.Common;
 using Il2CppInterop.Generator.Contexts;
 using Il2CppInterop.Generator.Extensions;
+using Il2CppInterop.Generator.Passes.SPT;
 using Il2CppInterop.Generator.Utils;
 using Microsoft.Extensions.Logging;
 
@@ -145,8 +146,12 @@ public static class Pass80UnstripMethods
                         type => ResolveTypeInNewAssemblies(context, type, imports));
                     if (paramsMethod != null && !(paramsMethod.IsConstructor && processedType.NewType.Methods.Any(existing => existing.IsConstructor && !existing.IsStatic
                             && existing.Signature!.ParameterTypes.SequenceEqual(paramsMethod.Signature!.ParameterTypes, SignatureComparer.Default))))
+                    {
                         processedType.NewType.Methods.Add(paramsMethod);
+                        PassSptUnstrippedMarks.Add(paramsMethod, newMethod, imports);
+                    }
 
+                    PassSptUnstrippedMarks.Add(newMethod, newMethod, imports);
                     methodsUnstripped++;
                 }
 

@@ -109,7 +109,7 @@ public static unsafe partial class ClassInjector
         if (objectBase.isWrapped)
             return;
         foreach (var (field, constructor) in ourDerivedFields.GetOrAdd(objectBase.GetType(), static type => FindDerivedFields(type)))
-            field.SetValue(objectBase, constructor.Invoke([objectBase, field.Name]));
+            field.SetValue(objectBase, constructor.Invoke([objectBase, InjectedFieldName(field)]));
         var ownGcHandle = GCHandle.Alloc(objectBase, GCHandleType.Normal);
         AssignGcHandle(objectBase.Pointer, ownGcHandle);
     }
@@ -137,6 +137,11 @@ public static unsafe partial class ClassInjector
         }
 
         return fields.ToArray();
+    }
+
+    private static string InjectedFieldName(FieldInfo field)
+    {
+        return field.GetCustomAttribute<Il2CppFieldNameAttribute>()?.Name ?? field.Name;
     }
 
     private static int AlignOffset(int offset, int alignment)
@@ -374,13 +379,16 @@ public static unsafe partial class ClassInjector
         for (var i = 0; i < classPointer.FieldCount; i++)
         {
             var fieldInfo = UnityVersionHandler.Wrap(il2cppFields + i * UnityVersionHandler.FieldInfoSize());
-            fieldInfo.Name = Marshal.StringToCoTaskMemUTF8(fieldsToInject[i].Name);
+            fieldInfo.Name = Marshal.StringToCoTaskMemUTF8(InjectedFieldName(fieldsToInject[i]));
             fieldInfo.Parent = classPointer.ClassPointer;
 
             var fieldType = fieldsToInject[i].FieldType == typeof(Il2CppStringField)
                 ? typeof(string)
                 : fieldsToInject[i].FieldType.GenericTypeArguments[0];
             var fieldAttributes = fieldsToInject[i].Attributes;
+            if (fieldsToInject[i].IsDefined(typeof(Il2CppFieldNameAttribute), false))
+                fieldAttributes = (fieldAttributes & ~FieldAttributes.FieldAccessMask) | FieldAttributes.Public;
+
             var fieldInfoClass = Il2CppClassPointerStore.GetNativeClassPointer(fieldType);
             if (fieldInfoClass == IntPtr.Zero)
                 throw new Exception($"Type {fieldType} in {type}.{fieldsToInject[i].Name} doesn't exist in Il2Cpp");
@@ -1342,7 +1350,7 @@ public static unsafe partial class ClassInjector
         {
             body.Emit(OpCodes.Dup);
             body.Emit(OpCodes.Dup);
-            body.Emit(OpCodes.Ldstr, field.Name);
+            body.Emit(OpCodes.Ldstr, InjectedFieldName(field));
             body.Emit(OpCodes.Newobj, field.FieldType.GetConstructor(
                 BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null,
                 new[] { typeof(Il2CppObjectBase), typeof(string) }, Array.Empty<ParameterModifier>())

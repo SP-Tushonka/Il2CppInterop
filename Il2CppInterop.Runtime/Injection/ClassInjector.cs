@@ -125,6 +125,11 @@ public static unsafe partial class ClassInjector
             .ToArray();
     }
 
+    private static int AlignOffset(int offset, int alignment)
+    {
+        return alignment <= 1 ? offset : (offset + alignment - 1) & ~(alignment - 1);
+    }
+
     public static void AssignGcHandle(IntPtr pointer, GCHandle gcHandle)
     {
         var handleAsPointer = GCHandle.ToIntPtr(gcHandle);
@@ -351,18 +356,21 @@ public static unsafe partial class ClassInjector
         var il2cppFields =
             (Il2CppFieldInfo*)Marshal.AllocHGlobal(classPointer.FieldCount * UnityVersionHandler.FieldInfoSize());
         var fieldOffset = (int)classPointer.InstanceSize;
+        var hasReferenceField = false;
         for (var i = 0; i < classPointer.FieldCount; i++)
         {
             var fieldInfo = UnityVersionHandler.Wrap(il2cppFields + i * UnityVersionHandler.FieldInfoSize());
             fieldInfo.Name = Marshal.StringToCoTaskMemUTF8(fieldsToInject[i].Name);
             fieldInfo.Parent = classPointer.ClassPointer;
-            fieldInfo.Offset = fieldOffset;
 
             var fieldType = fieldsToInject[i].FieldType == typeof(Il2CppStringField)
                 ? typeof(string)
                 : fieldsToInject[i].FieldType.GenericTypeArguments[0];
             var fieldAttributes = fieldsToInject[i].Attributes;
             var fieldInfoClass = Il2CppClassPointerStore.GetNativeClassPointer(fieldType);
+            if (fieldInfoClass == IntPtr.Zero)
+                throw new Exception($"Type {fieldType} in {type}.{fieldsToInject[i].Name} doesn't exist in Il2Cpp");
+
             if (!_injectedFieldTypes.TryGetValue((fieldType, fieldAttributes), out var fieldTypePtr))
             {
                 var classType =
@@ -380,22 +388,29 @@ public static unsafe partial class ClassInjector
             }
 
             fieldInfo.Type = (Il2CppTypeStruct*)fieldTypePtr;
-            if (fieldInfoClass == IntPtr.Zero)
-                throw new Exception($"Type {fieldType} in {type}.{fieldsToInject[i].Name} doesn't exist in Il2Cpp");
 
+            var fieldSize = sizeof(Il2CppObject*);
+            var fieldAlignment = (uint)sizeof(Il2CppObject*);
             if (IL2CPP.il2cpp_class_is_valuetype(fieldInfoClass))
-            {
-                uint _align = 0;
-                var fieldSize = IL2CPP.il2cpp_class_value_size(fieldInfoClass, ref _align);
-                fieldOffset += fieldSize;
-            }
+                fieldSize = IL2CPP.il2cpp_class_value_size(fieldInfoClass, ref fieldAlignment);
             else
-            {
-                fieldOffset += sizeof(Il2CppObject*);
-            }
+                hasReferenceField = true;
+
+            // The collector only looks for references at pointer aligned addresses
+            fieldOffset = AlignOffset(fieldOffset, (int)fieldAlignment);
+            fieldInfo.Offset = fieldOffset;
+            fieldOffset += fieldSize;
         }
 
+        fieldOffset = AlignOffset(fieldOffset, sizeof(Il2CppObject*));
         classPointer.Fields = il2cppFields;
+
+        // The descriptor of the base class ends at its last field. Without a descriptor the collector scans the whole object
+        if (hasReferenceField)
+        {
+            classPointer.GcDesc = 0;
+            classPointer.HasReferences = true;
+        }
 
         classPointer.InstanceSize = (uint)(fieldOffset + sizeof(InjectedClassData));
         classPointer.ActualSize = classPointer.InstanceSize;

@@ -196,8 +196,7 @@ public partial class Il2CppObjectBase : IIl2CppObjectBase
                 {
                     // obj..ctor();
                     il.Emit(OpCodes.Dup);
-                    il.Emit(OpCodes.Ldarg_0);
-                    il.Emit(OpCodes.Callvirt, parameterlessConstructor);
+                    il.Emit(OpCodes.Call, parameterlessConstructor);
                 }
             }
 

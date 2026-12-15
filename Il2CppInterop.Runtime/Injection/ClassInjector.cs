@@ -1339,10 +1339,14 @@ public static unsafe partial class ClassInjector
             body.Emit(OpCodes.Stfld,
                 typeof(Il2CppObjectBase).GetField(nameof(Il2CppObjectBase.isWrapped),
                     BindingFlags.NonPublic | BindingFlags.Instance)!);
-            body.Emit(OpCodes.Ldloc, local);
-            body.Emit(OpCodes.Call,
-                targetType.GetConstructor(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null,
-                    Type.EmptyTypes, Array.Empty<ParameterModifier>())!);
+            var parameterlessConstructor = targetType.GetConstructor(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null,
+                Type.EmptyTypes, Array.Empty<ParameterModifier>());
+            if (parameterlessConstructor != null)
+            {
+                body.Emit(OpCodes.Ldloc, local);
+                body.Emit(OpCodes.Call, parameterlessConstructor);
+            }
+
             body.Emit(OpCodes.Ldloc, local);
         }
 

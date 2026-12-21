@@ -53,6 +53,17 @@ internal static class WrappedStructs
             (it.Consumer.OpCode.Code is CilCode.Initobj or CilCode.Stobj ||
              (it.Consumer.OpCode.Code == CilCode.Call && it.Consumer.Operand is IMethodDescriptor { Name.Value: ".ctor" })));
 
+    public static bool IsStruct(this TypeSignature type) => type.IsValueType || type.IsWrappedStruct();
+
+    public static bool IsOnlyRead(CilMethodBody body, CilInstruction producer, IFieldDescriptor field) =>
+        field.Resolve() is { IsInitOnly: true } ||
+        StackUses.Find(body, producer).All(it => it.Argument == 0 && it.Consumer.OpCode.Code switch
+        {
+            CilCode.Ldfld or CilCode.Ldobj or (>= CilCode.Ldind_I1 and <= CilCode.Ldind_Ref) => true,
+            CilCode.Call or CilCode.Callvirt => it.Consumer.Operand is IMethodDescriptor { Signature.HasThis: true } method && method.Name?.Value.StartsWith("get_") == true,
+            _ => false
+        });
+
     private static bool IsMemberAccess(CilMethodBody body, StackUse use)
     {
         if (use.Argument != 0)

@@ -207,6 +207,11 @@ internal class InteropAssemblyGeneratorRunner : IRunner
                 Pass80UnstripMethods.DoPass(rewriteContext);
             }
 
+            using (new TimingCookie("Unstripping static fields"))
+            {
+                PassSptUnstripStaticFields.DoPass(rewriteContext);
+            }
+
             using (new TimingCookie("Unstripping method bodies"))
             {
                 Pass81FillUnstrippedMethodBodies.DoPass(rewriteContext);

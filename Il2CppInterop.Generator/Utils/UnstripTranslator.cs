@@ -8,6 +8,7 @@ using AsmResolver.PE.DotNet.Cil;
 using AsmResolver.PE.DotNet.Metadata.Tables;
 using Il2CppInterop.Generator.Contexts;
 using Il2CppInterop.Generator.Passes;
+using Il2CppInterop.Generator.Passes.SPT;
 
 using Il2CppInterop.Generator.Extensions;
 
@@ -228,7 +229,8 @@ public static class UnstripTranslator
                 var propertyName = fieldDeclarerContext.Fields.SingleOrDefault(it => it.OriginalField.Name == fieldArg.Name)?.UnmangledName;
 
                 var newField = fieldDeclarerDefinition.Fields.SingleOrDefault(it => it.Name == fieldArg.Name)
-                    ?? fieldDeclarerDefinition.Fields.SingleOrDefault(it => it.Name == propertyName);
+                    ?? fieldDeclarerDefinition.Fields.SingleOrDefault(it => it.Name == propertyName)
+                    ?? (propertyName == null ? PassSptUnstripStaticFields.Find(fieldDeclarerDefinition, fieldArg.Name) : null);
                 if (newField != null)
                 {
                     var newInstruction = targetBuilder.Add(bodyInstruction.OpCode, imports.Module.DefaultImporter.ImportField(newField));
@@ -279,8 +281,21 @@ public static class UnstripTranslator
                     }
                     else
                     {
-                        // Ldsflda, the address of a static field
-                        return false;
+                        // Ldsflda gets the address of a copy, which only works for code that never writes through it
+                        var getterMethod = fieldDeclarerDefinition.Properties
+                            .SingleOrDefault(it => it.Name == propertyName)?.GetMethod;
+                        if (getterMethod == null || !getterMethod.Signature!.ReturnType.IsStruct() ||
+                            !WrappedStructs.IsOnlyRead(original.CilMethodBody, bodyInstruction, fieldArg))
+                            return false;
+
+                        instructionMap.Add(bodyInstruction, targetBuilder.Add(OpCodes.Call, imports.Module.DefaultImporter.ImportMethod(getterMethod)));
+                        if (!getterMethod.Signature.ReturnType.IsWrappedStruct() || !WrappedStructs.TryGetAddressUse(original.CilMethodBody, bodyInstruction, out var use) || use == AddressUse.Address)
+                        {
+                            var copy = new CilLocalVariable(imports.Module.DefaultImporter.ImportTypeSignature(getterMethod.Signature.ReturnType));
+                            target.CilMethodBody.LocalVariables.Add(copy);
+                            targetBuilder.Add(OpCodes.Stloc, copy);
+                            targetBuilder.Add(OpCodes.Ldloca, copy);
+                        }
                     }
                 }
             }

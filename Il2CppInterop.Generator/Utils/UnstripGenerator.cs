@@ -67,6 +67,8 @@ public static class UnstripGenerator
         {
             body.Add(OpCodes.Ldarg_0);
             body.Add(OpCodes.Call, imports.IL2CPP_Il2CppObjectBaseToPtrNotNull.Value);
+            if (newMethod.DeclaringType!.ToTypeSignature().IsWrappedStruct())
+                body.Add(OpCodes.Call, imports.IL2CPP_il2cpp_object_unbox.Value);
         }
 
         var argOffset = newMethod.IsStatic ? 0 : 1;
@@ -78,6 +80,21 @@ public static class UnstripGenerator
             if (paramType.IsValueType() || (paramType is ByReferenceTypeSignature && paramType.GetElementType().IsValueType()))
             {
                 body.AddLoadArgument(i + argOffset);
+            }
+            else if (paramType.IsWrappedStructReference())
+            {
+                if (param.Definition is { IsOut: true })
+                {
+                    body.AddLoadArgument(i + argOffset);
+                    body.AddDefaultStruct(paramType.GetElementType(), imports);
+                    body.Add(OpCodes.Stind_Ref);
+                }
+
+                // The engine reads and writes the struct's data, which starts behind the header of the box
+                body.AddLoadArgument(i + argOffset);
+                body.Add(OpCodes.Ldind_Ref);
+                body.Add(OpCodes.Call, imports.IL2CPP_Il2CppObjectBaseToPtrNotNull.Value);
+                body.Add(OpCodes.Call, imports.IL2CPP_il2cpp_object_unbox.Value);
             }
             else
             {

@@ -148,7 +148,8 @@ public static class UnstripGenerator
     private static string GetICallSignature(MethodDefinition unityMethod)
     {
         var builder = new StringBuilder();
-        builder.Append(unityMethod.DeclaringType!.FullName);
+        // Unity registers the engine calls of nested types with a slash
+        builder.Append(unityMethod.DeclaringType!.FullName.Replace('+', '/'));
         builder.Append("::");
         builder.Append(unityMethod.Name);
 

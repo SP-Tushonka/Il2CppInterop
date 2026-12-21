@@ -467,6 +467,22 @@ public static class UnstripTranslator
                     targetBuilder.Add(OpCodes.Stind_Ref);
                 else if (newMethodSignature.ReturnType.IsWrappedStructReference() && !LoadObjectFromReference(original.CilMethodBody, bodyInstruction, targetBuilder))
                     return false;
+
+                if (clrSpans && IsClrSpan(methodArg.Signature.ReturnType) && !IsClrSpan(newMethodSignature.ReturnType) &&
+                    !ConsumerWantsIl2CppSpans(original.CilMethodBody, bodyInstruction, ref branchTargets, globalContext, imports))
+                {
+                    // The type argument belongs to the called method, so the span type is taken from its instantiation
+                    var returned = methodArg.Signature.ReturnType.InstantiateGenericTypes(GenericContext.FromMethod(methodArg));
+                    if (Pass80UnstripMethods.ResolveTypeInNewAssemblies(globalContext, returned, imports, clrSpans: true) is not GenericInstanceTypeSignature clrSpan ||
+                        !(clrSpan.TypeArguments[0].IsValueType || IsStructParameter(clrSpan.TypeArguments[0], target)))
+                        return false;
+
+                    targetBuilder.Add(OpCodes.Call, ToClrSpan(clrSpan, imports));
+                }
+
+                if (IsClrSpan(bodyInstruction.OpCode.Code == CilCode.Newobj ? methodDeclarer : newMethodSignature.ReturnType) &&
+                    !ConvertSpanForConsumer(original.CilMethodBody, bodyInstruction, targetBuilder, ref branchTargets, globalContext, imports))
+                    return false;
             }
             else if (bodyInstruction.OpCode.OperandType == CilOperandType.InlineType)
             {
@@ -649,6 +665,9 @@ public static class UnstripTranslator
                 instructionMap.Add(bodyInstruction, newInstruction);
                 if (localOpCode.Code == CilCode.Ldloc && newLocal.VariableType.IsWrappedStructReference() &&
                     !LoadObjectFromReference(original.CilMethodBody, bodyInstruction, targetBuilder))
+                    return false;
+                if (localOpCode.Code == CilCode.Ldloc && IsClrSpan(newLocal.VariableType) &&
+                    !ConvertSpanForConsumer(original.CilMethodBody, bodyInstruction, targetBuilder, ref branchTargets, globalContext, imports))
                     return false;
             }
             else if (bodyInstruction.Operand is CilInstructionLabel label)
@@ -1159,23 +1178,63 @@ public static class UnstripTranslator
     /// <param name="imports">Runtime references of the target module</param>
     /// <returns>Whether the value has to stay an il2cpp span</returns>
     private static bool ConsumerWantsIl2CppSpans(CilMethodBody body, CilInstruction instruction, ref HashSet<CilInstruction>? branchTargets,
+        RewriteGlobalContext globalContext, RuntimeAssemblyReferences imports) =>
+        FindIl2CppSpanParameter(body, instruction, ref branchTargets, globalContext, imports) != null;
+
+    private static TypeSignature? FindIl2CppSpanParameter(CilMethodBody body, CilInstruction instruction, ref HashSet<CilInstruction>? branchTargets,
         RewriteGlobalContext globalContext, RuntimeAssemblyReferences imports)
     {
         branchTargets ??= CollectBranchTargets(body);
         var consumer = FindConsumer(body, instruction, branchTargets, out var argument);
         if (consumer?.Operand is not IMethodDescriptor next || next.Signature == null ||
             consumer.OpCode.Code is not (CilCode.Call or CilCode.Callvirt or CilCode.Newobj))
-            return false;
+            return null;
 
         var parameter = argument - (next.Signature.HasThis && consumer.OpCode.Code != CilCode.Newobj ? 1 : 0);
         if (parameter < 0 || !Pass80UnstripMethods.MentionsClrOnlyType(next.Signature.ParameterTypes[parameter]))
-            return false;
+            return null;
 
         var declarer = Pass80UnstripMethods.ResolveTypeInNewAssembliesRaw(globalContext, next.DeclaringType?.ToTypeSignature(), imports, next.Signature.HasThis);
         var clrSignature = TranslateSignature(next.Signature, globalContext, imports, true);
         var il2cppSignature = TranslateSignature(next.Signature, globalContext, imports, false);
         return clrSignature != null && il2cppSignature != null &&
-               !DeclaresMethod(declarer, next.Name, clrSignature) && DeclaresMethod(declarer, next.Name, il2cppSignature);
+               !DeclaresMethod(declarer, next.Name, clrSignature) && DeclaresMethod(declarer, next.Name, il2cppSignature)
+            ? next.Signature.ParameterTypes[parameter]
+            : null;
+    }
+
+    private static bool IsStructParameter(TypeSignature type, MethodDefinition method) =>
+        type is GenericParameterSignature { ParameterType: GenericParameterType.Method } parameter &&
+        (method.GenericParameters[parameter.Index].Attributes & GenericParameterAttributes.NotNullableValueTypeConstraint) != 0;
+
+    private static bool IsClrSpan(TypeSignature? type) =>
+        type is GenericInstanceTypeSignature { GenericType.FullName: "System.Span`1" or "System.ReadOnlySpan`1" };
+
+    private static bool ConvertSpanForConsumer(CilMethodBody body, CilInstruction producer, CilInstructionCollection instructions,
+        ref HashSet<CilInstruction>? branchTargets, RewriteGlobalContext globalContext, RuntimeAssemblyReferences imports)
+    {
+        var wanted = FindIl2CppSpanParameter(body, producer, ref branchTargets, globalContext, imports);
+        if (wanted == null)
+            return true;
+        if (!IsClrSpan(wanted))
+            return false;
+
+        var elementType = Pass80UnstripMethods.ResolveTypeInNewAssemblies(globalContext, ((GenericInstanceTypeSignature)wanted).TypeArguments[0], imports);
+        var clrSpan = Pass80UnstripMethods.ResolveTypeInNewAssemblies(globalContext, wanted, imports, clrSpans: true) as GenericInstanceTypeSignature;
+        var il2cppSpan = Pass80UnstripMethods.ResolveTypeInNewAssemblies(globalContext, wanted, imports, clrSpans: false);
+        if (elementType is not { IsValueType: true } || clrSpan == null || il2cppSpan == null)
+            return false;
+
+        // Char spans view CLR strings. The garbage collector can move those while il2cpp still uses the old address
+        if (elementType.FullName == "System.Char")
+            return false;
+
+        var helpers = new TypeReference(imports.Module, imports.Il2CppStructArray.ToTypeDefOrRef().Scope, "Il2CppInterop.Runtime.InteropTypes", "Il2CppSpans");
+        var spanOfParameter = new GenericInstanceTypeSignature(clrSpan.GenericType, true, [new GenericParameterSignature(GenericParameterType.Method, 0)]);
+        var convert = new MemberReference(helpers, clrSpan.GenericType.Name == "Span`1" ? "FromSpan" : "FromReadOnlySpan",
+            MethodSignature.CreateStatic(new GenericParameterSignature(GenericParameterType.Method, 1), 2, [spanOfParameter]));
+        instructions.Add(OpCodes.Call, imports.Module.DefaultImporter.ImportMethod(convert.MakeGenericInstanceMethod([elementType, il2cppSpan])));
+        return true;
     }
 
     /// <summary>
@@ -1229,7 +1288,6 @@ public static class UnstripTranslator
         RewriteGlobalContext globalContext, RuntimeAssemblyReferences imports)
     {
         Dictionary<int, CilLocalVariable> locals = [];
-        var module = imports.Module;
         foreach (var parameter in original.Parameters)
         {
             if (!Pass80UnstripMethods.MentionsClrOnlyType(parameter.ParameterType))
@@ -1243,22 +1301,25 @@ public static class UnstripTranslator
             if (elementType == null || !elementType.IsValueType || clrSpanType == null)
                 return null;
 
-            var helpers = new TypeReference(module, imports.Il2CppStructArray.ToTypeDefOrRef().Scope, "Il2CppInterop.Runtime.InteropTypes", "Il2CppSpans");
-            var returnShape = new GenericInstanceTypeSignature(((GenericInstanceTypeSignature)clrSpanType).GenericType, true,
-                [new GenericParameterSignature(GenericParameterType.Method, 0)]);
-            var convert = new MemberReference(helpers, spanType.GenericType.Name == "Span`1" ? "ToSpan" : "ToReadOnlySpan",
-                MethodSignature.CreateStatic(returnShape, 1, [imports.Il2CppObjectBase]));
-
             var local = new CilLocalVariable(clrSpanType);
             target.CilMethodBody!.LocalVariables.Add(local);
             var instructions = target.CilMethodBody.Instructions;
             instructions.Add(OpCodes.Ldarg, target.Parameters.GetBySignatureIndex(parameter.MethodSignatureIndex));
-            instructions.Add(OpCodes.Call, module.DefaultImporter.ImportMethod(convert.MakeGenericInstanceMethod([elementType])));
+            instructions.Add(OpCodes.Call, ToClrSpan((GenericInstanceTypeSignature)clrSpanType, imports));
             instructions.Add(OpCodes.Stloc, local);
             locals.Add(parameter.MethodSignatureIndex, local);
         }
 
         return locals;
+    }
+
+    private static IMethodDescriptor ToClrSpan(GenericInstanceTypeSignature clrSpan, RuntimeAssemblyReferences imports)
+    {
+        var helpers = new TypeReference(imports.Module, imports.Il2CppStructArray.ToTypeDefOrRef().Scope, "Il2CppInterop.Runtime.InteropTypes", "Il2CppSpans");
+        var returnShape = new GenericInstanceTypeSignature(clrSpan.GenericType, true, [new GenericParameterSignature(GenericParameterType.Method, 0)]);
+        var convert = new MemberReference(helpers, clrSpan.GenericType.Name == "Span`1" ? "ToSpan" : "ToReadOnlySpan",
+            MethodSignature.CreateStatic(returnShape, 1, [imports.Il2CppObjectBase]));
+        return imports.Module.DefaultImporter.ImportMethod(convert.MakeGenericInstanceMethod([clrSpan.TypeArguments[0]]));
     }
 
     /// <summary>
@@ -1303,7 +1364,7 @@ public static class UnstripTranslator
         }
 
         var elementType = Pass80UnstripMethods.ResolveTypeInNewAssemblies(globalContext, elementSource, imports);
-        if (elementType == null || !elementType.IsValueType)
+        if (elementType == null || !(elementType.IsValueType || IsStructParameter(elementType, target)))
             return null;
 
         // A call to the constructor initializes a span at an address already on the stack, newobj pushes a new one

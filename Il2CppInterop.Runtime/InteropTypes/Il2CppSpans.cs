@@ -1,9 +1,11 @@
 using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace Il2CppInterop.Runtime.InteropTypes;
 
 /// <summary>
-///     Views the memory of a boxed il2cpp Span or ReadOnlySpan as a CLR span, for rebuilt code that pins or indexes it
+///     Converts between boxed il2cpp spans and CLR spans over the same memory, for rebuilt code that pins or indexes it
 /// </summary>
 public static unsafe class Il2CppSpans
 {
@@ -32,6 +34,29 @@ public static unsafe class Il2CppSpans
     /// <param name="span">Boxed il2cpp Span or ReadOnlySpan</param>
     /// <returns>Span over the same memory, empty for null</returns>
     public static ReadOnlySpan<T> ToReadOnlySpan<T>(Il2CppObjectBase? span) where T : unmanaged => ToSpan<T>(span);
+
+    /// <summary>
+    ///     Get an il2cpp span over the memory of a CLR span. The garbage collector must not be able to move that memory
+    /// </summary>
+    /// <param name="span">Span over il2cpp, native or stack memory</param>
+    /// <returns>Il2cpp span over the same memory</returns>
+    public static TSpan FromSpan<T, TSpan>(Span<T> span) where T : unmanaged where TSpan : Il2CppObjectBase, new() =>
+        FromReadOnlySpan<T, TSpan>(span);
+
+    /// <summary>
+    ///     Get an il2cpp span over the memory of a read only CLR span. The garbage collector must not be able to move that memory
+    /// </summary>
+    /// <param name="span">Span over il2cpp, native or stack memory</param>
+    /// <returns>Il2cpp span over the same memory</returns>
+    public static TSpan FromReadOnlySpan<T, TSpan>(ReadOnlySpan<T> span) where T : unmanaged where TSpan : Il2CppObjectBase, new()
+    {
+        var result = new TSpan();
+        var pointer = IL2CPP.Il2CppObjectBaseToPtrNotNull(result);
+        ResolveOffsets(pointer);
+        *(void**)(pointer + s_pointerOffset) = Unsafe.AsPointer(ref MemoryMarshal.GetReference(span));
+        *(int*)(pointer + s_lengthOffset) = span.Length;
+        return result;
+    }
 
     /// <summary>
     ///     Read the field offsets from the first span seen. Every Span and ReadOnlySpan instantiation shares one layout.

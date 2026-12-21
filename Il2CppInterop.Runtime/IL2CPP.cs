@@ -674,6 +674,103 @@ public static unsafe partial class IL2CPP
     /// <returns>The object as T, null when it is null or not a T</returns>
     public static T? TryCastOrNull<T>(Il2CppObjectBase? value) where T : class => value?.TryCast<T>();
 
+    /// <summary>
+    ///     Get a value as an il2cpp object for unstripped code. A struct is copied into a new box
+    /// </summary>
+    /// <param name="value">Struct, string or wrapper</param>
+    /// <returns>il2cpp object, null for null</returns>
+    public static Il2CppSystem.Object? BoxValue<T>(T? value)
+    {
+        if (value is null)
+            return null;
+
+        if (typeof(T).IsValueType || GenericArgument<T>.ClassIsValueType)
+        {
+            var klass = ValueClass<T>();
+            if (klass == IntPtr.Zero)
+                throw new NotSupportedException($"{typeof(T)} was stripped from this game, so it cannot be used as an object");
+
+            var data = typeof(T).IsValueType
+                ? (IntPtr)Unsafe.AsPointer(ref value)
+                : il2cpp_object_unbox(((Il2CppObjectBase)(object)value).Pointer);
+            var box = il2cpp_value_box(klass, data);
+            return box == IntPtr.Zero ? null : new Il2CppSystem.Object(box);
+        }
+
+        return value switch
+        {
+            Il2CppSystem.Object wrapper => wrapper,
+            string text => new Il2CppSystem.Object(ManagedStringToIl2Cpp(text)),
+            _ => new Il2CppSystem.Object(InterfaceToObjectBase(value)!.Pointer),
+        };
+    }
+
+    /// <summary>
+    ///     Get the value of an il2cpp object for unstripped code, where unbox.any becomes this
+    /// </summary>
+    /// <param name="value">Boxed struct, string or other object</param>
+    /// <returns>The struct in the box, or the object as T</returns>
+    public static T? UnboxValue<T>(Il2CppObjectBase? value)
+    {
+        if (value == null)
+            return typeof(T).IsValueType ? throw new NullReferenceException() : default;
+
+        if (!GenericArgument<T>.IsNullable && IsInstance<T>(value) == null)
+            throw new InvalidCastException($"Can't cast object of type {il2cpp_class_get_name_(il2cpp_object_get_class(value.Pointer))} to type {typeof(T)}");
+
+        return typeof(T).IsValueType
+            ? Unsafe.Read<T>((void*)il2cpp_object_unbox(value.Pointer))
+            : PointerToValueGeneric<T>(value.Pointer, false, true);
+    }
+
+    /// <summary>
+    ///     Type check for unstripped code, where isinst of a struct or a type parameter becomes this
+    /// </summary>
+    /// <param name="value">Object to check</param>
+    /// <returns>The same object, null when it is null or not a T</returns>
+    public static Il2CppObjectBase? IsInstance<T>(Il2CppObjectBase? value)
+    {
+        var klass = ValueClass<T>();
+        return value != null && klass != IntPtr.Zero && il2cpp_class_is_assignable_from(klass, il2cpp_object_get_class(value.Pointer))
+            ? value
+            : null;
+    }
+
+    /// <summary>
+    ///     Create an array for unstripped code with a type parameter as its element type
+    /// </summary>
+    /// <param name="length">Number of elements</param>
+    /// <returns>New il2cpp array</returns>
+    public static Il2CppArrayBase<T> NewArray<T>(long length)
+    {
+        var klass = ValueClass<T>();
+        if (klass == IntPtr.Zero)
+            throw new NotSupportedException($"{typeof(T)} has no il2cpp class, so il2cpp cannot hold an array of it");
+
+        return Il2CppArrayBase<T>.WrapNativeGenericArrayPointer(il2cpp_array_new(klass, checked((ulong)length)))!;
+    }
+
+    /// <summary>
+    ///     Get the exception to throw for an il2cpp one that unstripped code creates
+    /// </summary>
+    /// <param name="value">il2cpp exception object</param>
+    /// <returns>Managed exception with its message</returns>
+    public static Exception ToException(object? value) => value switch
+    {
+        null => new NullReferenceException(),
+        Exception exception => exception,
+        Il2CppObjectBase wrapper => new Il2CppException(wrapper.Pointer),
+        _ => new InvalidOperationException(value.ToString()),
+    };
+
+    private static IntPtr ValueClass<T>()
+    {
+        var klass = Il2CppClassPointerStore<T>.NativeClassPtr;
+        return klass == IntPtr.Zero && typeof(T).IsEnum
+            ? Il2CppClassPointerStore.GetNativeClassPointer(Enum.GetUnderlyingType(typeof(T)))
+            : klass;
+    }
+
     public static string RenderTypeName<T>(bool addRefMarker = false)
     {
         return RenderTypeName(typeof(T), addRefMarker);

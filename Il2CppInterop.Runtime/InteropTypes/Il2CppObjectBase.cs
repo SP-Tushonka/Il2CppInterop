@@ -231,6 +231,9 @@ public partial class Il2CppObjectBase : IIl2CppObjectBase
         if (this is T self)
             return self;
 
+        if (typeof(T) == typeof(string))
+            return (T)(object)IL2CPP.Il2CppStringToManaged(Pointer)!;
+
         // The pool also hands back an injected object's managed instance, and a fresh wrapper per cast cost a GC handle and a finalizer
         return Il2CppObjectPool.Get<T>(Pointer);
     }

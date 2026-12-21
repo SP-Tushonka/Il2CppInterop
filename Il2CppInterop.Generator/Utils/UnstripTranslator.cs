@@ -117,9 +117,20 @@ public static class UnstripTranslator
         if (clrSpanParameters == null)
             return false;
 
+        LastFailure = "a string used both as a string and as an object";
+        var stringsUsedAsObjects = UnstripObjects.FindStringsUsedAsObjects(original);
+        if (stringsUsedAsObjects == null)
+            return false;
+
+        var il2cppObject = imports.Module.DefaultImporter.ImportType(globalContext.CorLib.GetTypeByName("System.Object").NewType).ToTypeSignature();
+        var convertString = false;
         foreach (var bodyInstruction in original.CilMethodBody.Instructions)
         {
             LastFailure = bodyInstruction.ToString();
+            if (convertString)
+                targetBuilder.Add(OpCodes.Call, UnstripObjects.BoxValue(imports.Module.String(), il2cppObject, imports));
+
+            convertString = stringsUsedAsObjects.Contains(bodyInstruction);
             if (bodyInstruction.Operand is null)
             {
                 CilInstruction newInstruction;
@@ -201,6 +212,11 @@ public static class UnstripTranslator
                     case >= CilCode.Stind_Ref and <= CilCode.Stind_R8:
                         //This is for by ref parameters
                         goto default;
+
+                    case CilCode.Throw:
+                        newInstruction = targetBuilder.Add(OpCodes.Call, UnstripObjects.ToException(imports));
+                        targetBuilder.Add(OpCodes.Throw);
+                        break;
 
                     default:
                         //Noop, ldnull, ldarg_0, mul, add, etc.
@@ -349,6 +365,25 @@ public static class UnstripTranslator
                     instructionMap.Add(bodyInstruction, clrInstruction);
                     continue;
                 }
+                // A type parameter can be a CLR struct, which has no il2cpp method table to call through
+                if (targetBuilder.Count > 0 && targetBuilder[targetBuilder.Count - 1] is { OpCode.Code: CilCode.Constrained, Operand: ITypeDefOrRef parameterReference } prefix &&
+                    parameterReference.ToTypeSignature() is GenericParameterSignature typeParameter && methodArg.DeclaringType?.FullName is "System.Object" or "System.ValueType")
+                {
+                    prefix.ReplaceWithNop();
+                    CilLocalVariable? argument = null;
+                    if (methodArg.Signature!.ParameterTypes.Count == 1)
+                    {
+                        argument = new CilLocalVariable(il2cppObject);
+                        target.CilMethodBody.LocalVariables.Add(argument);
+                        targetBuilder.Add(OpCodes.Stloc, argument);
+                    }
+
+                    targetBuilder.Add(OpCodes.Ldobj, parameterReference);
+                    targetBuilder.Add(OpCodes.Call, UnstripObjects.BoxValue(typeParameter, il2cppObject, imports));
+                    if (argument != null)
+                        targetBuilder.Add(OpCodes.Ldloc, argument);
+                }
+
                 // System.Object maps to Il2CppSystem.Object, a plain managed class chains to the CLR one
                 if (managedConstructor && bodyInstruction.OpCode.Code == CilCode.Call && methodArg.Name == ".ctor"
                     && methodArg.DeclaringType?.FullName == "System.Object")
@@ -520,12 +555,25 @@ public static class UnstripTranslator
                 if (targetType == null)
                     return false;
 
-                if ((bodyInstruction.OpCode == OpCodes.Castclass && !targetType.IsValueType) ||
-                    (bodyInstruction.OpCode == OpCodes.Unbox_Any && targetType is GenericParameterSignature))
+                if (bodyInstruction.OpCode == OpCodes.Unbox_Any)
                 {
-                    // Compilers use unbox.any for casting to generic parameter types.
-                    // Castclass is only used for reference types.
-                    // Both translate to a Cast<T>() that, like the cast it replaces, lets null through.
+                    instructionMap.Add(bodyInstruction, targetBuilder.Add(OpCodes.Call, UnstripObjects.UnboxValue(targetType, imports)));
+                }
+                else if (bodyInstruction.OpCode == OpCodes.Isinst && (targetType.IsStruct() || targetType is GenericParameterSignature))
+                {
+                    instructionMap.Add(bodyInstruction, targetBuilder.Add(OpCodes.Call, UnstripObjects.IsInstance(targetType, imports)));
+                }
+                else if (bodyInstruction.OpCode == OpCodes.Box && !UnstripObjects.StaysManagedBox(original, bodyInstruction))
+                {
+                    instructionMap.Add(bodyInstruction, targetBuilder.Add(OpCodes.Call, UnstripObjects.BoxValue(targetType, il2cppObject, imports)));
+                }
+                else if (bodyInstruction.OpCode == OpCodes.Newarr && targetType is GenericParameterSignature)
+                {
+                    instructionMap.Add(bodyInstruction, targetBuilder.Add(OpCodes.Conv_I8));
+                    targetBuilder.Add(OpCodes.Call, UnstripObjects.NewArray(targetType, imports));
+                }
+                else if (bodyInstruction.OpCode == OpCodes.Castclass && !targetType.IsValueType)
+                {
                     var newInstruction = targetBuilder.Add(OpCodes.Call,
                         imports.Module.DefaultImporter.ImportMethod(imports.IL2CPP_CastOrNull.Value.MakeGenericInstanceMethod([targetType])));
                     instructionMap.Add(bodyInstruction, newInstruction);
@@ -842,6 +890,12 @@ public static class UnstripTranslator
         }
 
         return null;
+    }
+
+    internal static TypeSignature? FindArrayElementType(CilMethodBody body, CilInstruction instruction, int depth)
+    {
+        HashSet<CilInstruction>? branchTargets = null;
+        return FindArrayElementType(body, instruction, depth, ref branchTargets);
     }
 
     /// <summary>
@@ -1458,7 +1512,7 @@ public static class UnstripTranslator
         }
     }
 
-    private static TypeSignature? ProducedType(CilInstruction instruction)
+    internal static TypeSignature? ProducedType(CilInstruction instruction)
     {
         return instruction.OpCode.Code switch
         {

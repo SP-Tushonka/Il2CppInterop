@@ -249,7 +249,10 @@ public static class UnstripTranslator
                     ?? (propertyName == null ? PassSptUnstripStaticFields.Find(fieldDeclarerDefinition, fieldArg.Name) : null);
                 if (newField != null)
                 {
-                    var newInstruction = targetBuilder.Add(bodyInstruction.OpCode, imports.Module.DefaultImporter.ImportField(newField));
+                    IFieldDescriptor fieldReference = fieldDeclarer is GenericInstanceTypeSignature && newField.DeclaringType == fieldDeclarerDefinition
+                        ? new MemberReference(fieldDeclarer.ToTypeDefOrRef(), newField.Name, newField.Signature)
+                        : newField;
+                    var newInstruction = targetBuilder.Add(bodyInstruction.OpCode, imports.Module.DefaultImporter.ImportField(fieldReference));
                     instructionMap.Add(bodyInstruction, newInstruction);
                     if (bodyInstruction.OpCode.Code is CilCode.Ldflda or CilCode.Ldsflda && newField.Signature!.FieldType.IsWrappedStruct())
                     {
@@ -262,6 +265,9 @@ public static class UnstripTranslator
                 }
                 else
                 {
+                    if (targetBuilder.Count > 0 && targetBuilder[targetBuilder.Count - 1] is { OpCode.Code: CilCode.Volatile } prefix)
+                        prefix.ReplaceWithNop();
+
                     if (propertyName == null)
                     {
                         return false;
@@ -273,7 +279,7 @@ public static class UnstripTranslator
                         if (getterMethod == null)
                             return false;
 
-                        var newInstruction = targetBuilder.Add(OpCodes.Call, imports.Module.DefaultImporter.ImportMethod(getterMethod));
+                        var newInstruction = targetBuilder.Add(OpCodes.Call, OnDeclarer(getterMethod, fieldDeclarer, imports));
                         instructionMap.Add(bodyInstruction, newInstruction);
                     }
                     else if (bodyInstruction.OpCode == OpCodes.Stfld || bodyInstruction.OpCode == OpCodes.Stsfld)
@@ -283,7 +289,7 @@ public static class UnstripTranslator
                         if (setterMethod == null)
                             return false;
 
-                        var newInstruction = targetBuilder.Add(OpCodes.Call, imports.Module.DefaultImporter.ImportMethod(setterMethod));
+                        var newInstruction = targetBuilder.Add(OpCodes.Call, OnDeclarer(setterMethod, fieldDeclarer, imports));
                         instructionMap.Add(bodyInstruction, newInstruction);
                     }
                     else if (bodyInstruction.OpCode == OpCodes.Ldflda)
@@ -304,7 +310,7 @@ public static class UnstripTranslator
                             !WrappedStructs.IsOnlyRead(original.CilMethodBody, bodyInstruction, fieldArg))
                             return false;
 
-                        instructionMap.Add(bodyInstruction, targetBuilder.Add(OpCodes.Call, imports.Module.DefaultImporter.ImportMethod(getterMethod)));
+                        instructionMap.Add(bodyInstruction, targetBuilder.Add(OpCodes.Call, OnDeclarer(getterMethod, fieldDeclarer, imports)));
                         if (!getterMethod.Signature.ReturnType.IsWrappedStruct() || !WrappedStructs.TryGetAddressUse(original.CilMethodBody, bodyInstruction, out var use) || use == AddressUse.Address)
                         {
                             var copy = new CilLocalVariable(imports.Module.DefaultImporter.ImportTypeSignature(getterMethod.Signature.ReturnType));
@@ -1214,6 +1220,11 @@ public static class UnstripTranslator
             method.Signature.ReturnType.FullName == signature.ReturnType.FullName &&
             method.Signature.ParameterTypes.Select(it => it.FullName).SequenceEqual(signature.ParameterTypes.Select(it => it.FullName)));
     }
+
+    private static IMethodDescriptor OnDeclarer(MethodDefinition method, TypeSignature declarer, RuntimeAssemblyReferences imports) =>
+        imports.Module.DefaultImporter.ImportMethod(declarer is GenericInstanceTypeSignature
+            ? new MemberReference(declarer.ToTypeDefOrRef(), method.Name, method.Signature)
+            : method);
 
     private static TypeDefinition? GeneratedDefinition(TypeSignature? declarer) => declarer switch
     {

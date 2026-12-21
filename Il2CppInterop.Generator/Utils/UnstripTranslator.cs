@@ -396,16 +396,18 @@ public static class UnstripTranslator
                     return false;
 
                 // A wrapper generated for a method il2cpp kept takes il2cpp spans, only rebuilt code takes CLR ones. A corlib
-                // static with neither, like string to ReadOnlySpan<char>, is a CLR corlib method.
+                // static on plain types, like string to ReadOnlySpan<char>, is a CLR corlib method.
                 if (clrSpans && (Pass80UnstripMethods.MentionsClrOnlyType(methodArg.Signature!.ReturnType) || methodArg.Signature.ParameterTypes.Any(Pass80UnstripMethods.MentionsClrOnlyType)))
                 {
                     var generatedDeclarer = Pass80UnstripMethods.ResolveTypeInNewAssembliesRaw(globalContext, methodArg.DeclaringType?.ToTypeSignature(), imports, useSystemCorlibType);
                     var il2cppSignature = TranslateSignature(methodArg.Signature, globalContext, imports, false);
                     if (!DeclaresMethod(generatedDeclarer, methodArg.Name, newMethodSignature))
                     {
-                        if (il2cppSignature != null && DeclaresMethod(generatedDeclarer, methodArg.Name, il2cppSignature))
+                        var isCorlibStatic = !useSystemCorlibType && IsGeneratedCorlibType(generatedDeclarer);
+                        if (il2cppSignature != null && DeclaresMethod(generatedDeclarer, methodArg.Name, il2cppSignature) &&
+                            !(isCorlibStatic && !UnstripCorlibCalls.TakesIl2CppTypes(newMethodSignature)))
                             newMethodSignature = il2cppSignature;
-                        else if (!useSystemCorlibType && IsGeneratedCorlibType(generatedDeclarer))
+                        else if (isCorlibStatic)
                             methodDeclarer = Pass80UnstripMethods.ResolveTypeInNewAssemblies(globalContext, methodArg.DeclaringType?.ToTypeSignature(), imports, true) ?? methodDeclarer;
                     }
                 }
@@ -414,6 +416,19 @@ public static class UnstripTranslator
                 if (methodArg.DeclaringType?.FullName is "System.Math" or "System.MathF" &&
                     newMethodSignature.ParameterTypes.Append(newMethodSignature.ReturnType).All(it => it is CorLibTypeSignature))
                     methodDeclarer = new TypeReference(imports.Module, imports.Module.CorLibTypeFactory.CorLibScope, "System", methodArg.DeclaringType.Name).ToTypeSignature(false);
+
+                if (methodArg is not MethodSpecification && UnstripCorlibCalls.TakesIl2CppTypes(newMethodSignature) &&
+                    (methodDeclarer is CorLibTypeSignature || (clrSpans && Pass80UnstripMethods.IsClrOnlyCorlibType(methodDeclarer.FullName))))
+                {
+                    var corlibCall = methodDeclarer is CorLibTypeSignature { IsValueType: true }
+                        ? UnstripCorlibCalls.EmitNumberCall(targetBuilder, bodyInstruction, methodArg, newMethodSignature, globalContext, imports)
+                        : UnstripCorlibCalls.EmitClrCall(target.CilMethodBody, bodyInstruction, methodArg, methodDeclarer, newMethodSignature, imports);
+                    if (corlibCall == null)
+                        return false;
+
+                    instructionMap.Add(bodyInstruction, corlibCall);
+                    continue;
+                }
 
                 // Generated wrappers return a plain ref where the caller marks a ref readonly with a modreq
                 if (newMethodSignature.ReturnType is CustomModifierTypeSignature { BaseType: ByReferenceTypeSignature } modified)
@@ -1119,7 +1134,7 @@ public static class UnstripTranslator
     /// <param name="name">Method name</param>
     /// <param name="signature">Translated signature</param>
     /// <returns>Whether the method exists on the generated type</returns>
-    private static bool DeclaresMethod(TypeSignature? declarer, string? name, MethodSignature signature)
+    internal static bool DeclaresMethod(TypeSignature? declarer, string? name, MethodSignature signature)
     {
         var type = GeneratedDefinition(declarer);
         if (type == null)
@@ -1151,6 +1166,8 @@ public static class UnstripTranslator
     {
         var declaringSignature = method.DeclaringType?.ToTypeSignature();
         var declaringName = declaringSignature is GenericInstanceTypeSignature instance ? instance.GenericType.FullName : declaringSignature?.FullName;
+        if (declaringName == "System.String" && method.Name == ".ctor")
+            return method.Signature!.ParameterTypes.Any(Pass80UnstripMethods.MentionsClrOnlyType);
         if (!Pass80UnstripMethods.IsClrOnlyCorlibType(declaringName))
             return false;
 

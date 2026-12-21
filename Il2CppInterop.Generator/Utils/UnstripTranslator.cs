@@ -101,6 +101,15 @@ public static class UnstripTranslator
         if (classConstructor && !EmitObjectAllocation(target, globalContext, imports))
             return false;
 
+        foreach (var local in localVariableMap)
+        {
+            if (!local.Value.VariableType.IsWrappedStruct() || !WrappedStructs.IsReadBeforeAssignment(original.CilMethodBody, local.Key))
+                continue;
+
+            targetBuilder.AddDefaultStruct(local.Value.VariableType, imports);
+            targetBuilder.Add(OpCodes.Stloc, local.Value);
+        }
+
         LastFailure = "span parameter, only a Span or ReadOnlySpan of a struct converts";
         var clrSpanParameters = Pass80UnstripMethods.AmbientClrSpans ? EmitClrSpanParameters(original, target, globalContext, imports) : [];
         if (clrSpanParameters == null)
@@ -223,6 +232,14 @@ public static class UnstripTranslator
                 {
                     var newInstruction = targetBuilder.Add(bodyInstruction.OpCode, imports.Module.DefaultImporter.ImportField(newField));
                     instructionMap.Add(bodyInstruction, newInstruction);
+                    if (bodyInstruction.OpCode.Code is CilCode.Ldflda or CilCode.Ldsflda && newField.Signature!.FieldType.IsWrappedStruct())
+                    {
+                        // The field holds an il2cpp span, while this body calls the members of the CLR one
+                        if (Pass80UnstripMethods.AmbientClrSpans && Pass80UnstripMethods.MentionsClrOnlyType(fieldArg.Signature!.FieldType))
+                            return false;
+                        if (!LoadObjectFromReference(original.CilMethodBody, bodyInstruction, targetBuilder))
+                            return false;
+                    }
                 }
                 else
                 {
@@ -439,8 +456,14 @@ public static class UnstripTranslator
                     newMethod = memberReference;
                 }
 
-                var newInstruction = targetBuilder.Add(bodyInstruction.OpCode, imports.Module.DefaultImporter.ImportMethod(newMethod));
+                // A constructor call fills the struct at an address, which holds the reference to a wrapped struct
+                var constructsWrappedStruct = bodyInstruction.OpCode.Code == CilCode.Call && methodName == ".ctor" && methodDeclarer.IsWrappedStruct();
+                var newInstruction = targetBuilder.Add(constructsWrappedStruct ? OpCodes.Newobj : bodyInstruction.OpCode, imports.Module.DefaultImporter.ImportMethod(newMethod));
                 instructionMap.Add(bodyInstruction, newInstruction);
+                if (constructsWrappedStruct)
+                    targetBuilder.Add(OpCodes.Stind_Ref);
+                else if (newMethodSignature.ReturnType.IsWrappedStructReference() && !LoadObjectFromReference(original.CilMethodBody, bodyInstruction, targetBuilder))
+                    return false;
             }
             else if (bodyInstruction.OpCode.OperandType == CilOperandType.InlineType)
             {
@@ -505,6 +528,11 @@ public static class UnstripTranslator
                     var setMethod = imports.Il2CppArrayBase_set_Item.Get(targetType);
                     var newInstruction = targetBuilder.Add(OpCodes.Callvirt, imports.Module.DefaultImporter.ImportMethod(setMethod));
                     instructionMap.Add(bodyInstruction, newInstruction);
+                }
+                else if (bodyInstruction.OpCode == OpCodes.Initobj && targetType.IsWrappedStruct())
+                {
+                    instructionMap.Add(bodyInstruction, targetBuilder.AddDefaultStruct(targetType, imports));
+                    targetBuilder.Add(OpCodes.Stind_Ref);
                 }
                 else
                 {
@@ -580,13 +608,45 @@ public static class UnstripTranslator
                     continue;
                 }
 
-                var newInstruction = targetBuilder.Add(bodyInstruction.OpCode, target.Parameters.GetBySignatureIndex(parameter.MethodSignatureIndex));
+                var newParameter = target.Parameters.GetBySignatureIndex(parameter.MethodSignatureIndex);
+                var isThis = parameter == original.Parameters.ThisParameter;
+                var parameterOpCode = bodyInstruction.OpCode;
+                // The parameter list was built before the method had a declaring type, so it does not know the type of this
+                var parameterType = isThis ? target.DeclaringType!.ToTypeSignature() : newParameter.ParameterType;
+                if (parameterType.IsWrappedStruct() && (parameterOpCode.Code == CilCode.Ldarga || (isThis && parameterOpCode.Code == CilCode.Ldarg)))
+                {
+                    // Replacing this would only change the local reference, the caller keeps the old object
+                    if (!WrappedStructs.TryGetAddressUse(original.CilMethodBody, bodyInstruction, out var use) ||
+                        (isThis && WrappedStructs.IsAssignedThrough(original.CilMethodBody, bodyInstruction)))
+                        return false;
+
+                    parameterOpCode = use == AddressUse.Object ? OpCodes.Ldarg : OpCodes.Ldarga;
+                }
+
+                var newInstruction = targetBuilder.Add(parameterOpCode, newParameter);
                 instructionMap.Add(bodyInstruction, newInstruction);
+                if (parameterOpCode.Code == CilCode.Ldarg && parameterType.IsWrappedStructReference() &&
+                    !LoadObjectFromReference(original.CilMethodBody, bodyInstruction, targetBuilder))
+                    return false;
             }
             else if (bodyInstruction.Operand is CilLocalVariable localVariable)
             {
-                var newInstruction = targetBuilder.Add(bodyInstruction.OpCode, localVariableMap[localVariable]);
+                var newLocal = localVariableMap[localVariable];
+                var localOpCode = bodyInstruction.OpCode;
+                if (localOpCode.Code == CilCode.Ldloca && newLocal.VariableType.IsWrappedStruct())
+                {
+                    if (!WrappedStructs.TryGetAddressUse(original.CilMethodBody, bodyInstruction, out var use))
+                        return false;
+
+                    if (use == AddressUse.Object)
+                        localOpCode = OpCodes.Ldloc;
+                }
+
+                var newInstruction = targetBuilder.Add(localOpCode, newLocal);
                 instructionMap.Add(bodyInstruction, newInstruction);
+                if (localOpCode.Code == CilCode.Ldloc && newLocal.VariableType.IsWrappedStructReference() &&
+                    !LoadObjectFromReference(original.CilMethodBody, bodyInstruction, targetBuilder))
+                    return false;
             }
             else if (bodyInstruction.Operand is CilInstructionLabel label)
             {
@@ -830,6 +890,16 @@ public static class UnstripTranslator
         instructions.Add(OpCodes.Call, imports.IL2CPP_il2cpp_object_new.Value);
         instructions.Add(OpCodes.Call, module.DefaultImporter.ImportMethod(
             ReferenceCreator.CreateInstanceMethodReference(".ctor", module.Void(), chainTo, module.IntPtr())));
+        return true;
+    }
+
+    private static bool LoadObjectFromReference(CilMethodBody body, CilInstruction producer, CilInstructionCollection instructions)
+    {
+        if (!WrappedStructs.TryGetAddressUse(body, producer, out var use))
+            return false;
+
+        if (use == AddressUse.Object)
+            instructions.Add(OpCodes.Ldind_Ref);
         return true;
     }
 

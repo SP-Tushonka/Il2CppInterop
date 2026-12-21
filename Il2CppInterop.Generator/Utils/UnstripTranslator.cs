@@ -635,6 +635,11 @@ public static class UnstripTranslator
                     var newInstruction = targetBuilder.Add(OpCodes.Callvirt, imports.Module.DefaultImporter.ImportMethod(setMethod));
                     instructionMap.Add(bodyInstruction, newInstruction);
                 }
+                else if (bodyInstruction.OpCode == OpCodes.Initobj && classConstructor && targetBuilder[targetBuilder.Count - 1] is { OpCode.Code: CilCode.Ldarg, Operand: Parameter { Sequence: 0 } })
+                {
+                    // The struct this constructor allocated is still empty
+                    instructionMap.Add(bodyInstruction, targetBuilder.Add(OpCodes.Pop));
+                }
                 else if (bodyInstruction.OpCode == OpCodes.Initobj && targetType.IsWrappedStruct())
                 {
                     instructionMap.Add(bodyInstruction, targetBuilder.AddDefaultStruct(targetType, imports));
@@ -719,7 +724,12 @@ public static class UnstripTranslator
                 var parameterOpCode = bodyInstruction.OpCode;
                 // The parameter list was built before the method had a declaring type, so it does not know the type of this
                 var parameterType = isThis ? target.DeclaringType!.ToTypeSignature() : newParameter.ParameterType;
-                if (parameterType.IsWrappedStruct() && (parameterOpCode.Code == CilCode.Ldarga || (isThis && parameterOpCode.Code == CilCode.Ldarg)))
+                if (isThis && classConstructor && parameterType.IsWrappedStruct())
+                {
+                    if (!WrappedStructs.IsUsableInConstructor(original.CilMethodBody, bodyInstruction))
+                        return false;
+                }
+                else if (parameterType.IsWrappedStruct() && (parameterOpCode.Code == CilCode.Ldarga || (isThis && parameterOpCode.Code == CilCode.Ldarg)))
                 {
                     // Replacing this would only change the local reference, the caller keeps the old object
                     if (!WrappedStructs.TryGetAddressUse(original.CilMethodBody, bodyInstruction, out var use) ||

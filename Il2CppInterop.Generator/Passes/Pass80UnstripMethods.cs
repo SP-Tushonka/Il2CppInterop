@@ -33,7 +33,7 @@ public static class Pass80UnstripMethods
                     var isICall = (unityMethod.ImplAttributes & MethodImplAttributes.InternalCall) != 0;
                     // A class constructor allocates its il2cpp object itself, see UnstripTranslator.EmitObjectAllocation
                     var classConstructor = !IsDelegate(processedType.NewType)
-                        && (processedType.ComputedTypeSpecifics == TypeRewriteContext.TypeSpecifics.ReferenceType
+                        && (processedType.ComputedTypeSpecifics is TypeRewriteContext.TypeSpecifics.ReferenceType or TypeRewriteContext.TypeSpecifics.NonBlittableStruct
                             || (processedType.OriginalType == null && processedType.NewType.IsReferenceType()));
                     // A struct il2cpp stripped whole is rebuilt from its plain fields, so it constructs like a blittable one
                     var plainStruct = processedType.ComputedTypeSpecifics == TypeRewriteContext.TypeSpecifics.BlittableStruct

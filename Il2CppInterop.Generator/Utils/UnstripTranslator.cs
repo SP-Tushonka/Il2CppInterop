@@ -98,7 +98,8 @@ public static class UnstripTranslator
         var managedConstructor = instanceConstructor && managedType;
         var classConstructor = instanceConstructor && !managedConstructor;
         LastFailure = "object allocation, neither the class nor its base exists in il2cpp";
-        if (classConstructor && !EmitObjectAllocation(target, globalContext, imports))
+        var chainedConstructor = classConstructor ? FindChainedConstructor(original, target, globalContext, imports) : null;
+        if (classConstructor && chainedConstructor == null && !EmitObjectAllocation(target, globalContext, imports))
             return false;
 
         foreach (var local in localVariableMap)
@@ -350,6 +351,8 @@ public static class UnstripTranslator
                     CilInstruction? chainInstruction;
                     if (chained == "System.Object" && chained == baseName)
                         chainInstruction = targetBuilder.Add(OpCodes.Pop);
+                    else if (chainedConstructor != null && chained == original.DeclaringType.FullName)
+                        chainInstruction = targetBuilder.Add(OpCodes.Call, chainedConstructor);
                     else if (chained == baseName || chained == original.DeclaringType.FullName)
                         chainInstruction = EmitNativeConstructorCall(target.CilMethodBody, methodArg, globalContext, imports);
                     else
@@ -901,6 +904,29 @@ public static class UnstripTranslator
         if (use == AddressUse.Object)
             instructions.Add(OpCodes.Ldind_Ref);
         return true;
+    }
+
+    // The constructor called by this(...) allocates the object itself, whether il2cpp kept it or it is rebuilt too
+    private static IMethodDescriptor? FindChainedConstructor(MethodDefinition original, MethodDefinition target, RewriteGlobalContext globalContext,
+        RuntimeAssemblyReferences imports)
+    {
+        var declaringType = target.DeclaringType!;
+        if (declaringType.HasGenericParameters())
+            return null;
+
+        foreach (var instruction in original.CilMethodBody!.Instructions)
+        {
+            if (instruction.OpCode.Code != CilCode.Call || instruction.Operand is not IMethodDescriptor method || method.Name != ".ctor" ||
+                method.DeclaringType?.FullName != original.DeclaringType!.FullName)
+                continue;
+
+            var signature = TranslateSignature(method.Signature!, globalContext, imports, false);
+            return signature != null && DeclaresMethod(declaringType.ToTypeSignature(), ".ctor", signature)
+                ? new MemberReference(declaringType, ".ctor", signature)
+                : null;
+        }
+
+        return null;
     }
 
     /// <summary>

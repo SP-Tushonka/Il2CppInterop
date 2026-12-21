@@ -506,6 +506,9 @@ public static class UnstripTranslator
                     methodName = "GetIl2CppType";
 
                 var memberReference = new MemberReference(methodDeclarer.ToTypeDefOrRef(), methodName, newMethodSignature);
+                if (methodDeclarer.Scope?.Name != imports.Module.CorLibTypeFactory.CorLibScope.Name &&
+                    IsMissing(Pass80UnstripMethods.ResolveTypeInNewAssembliesRaw(globalContext, methodArg.DeclaringType?.ToTypeSignature(), imports, useSystemCorlibType, clrSpans), memberReference))
+                    return false;
 
                 IMethodDescriptor newMethod;
                 if (methodArg is MethodSpecification genericMethod)
@@ -1219,6 +1222,25 @@ public static class UnstripTranslator
             method.Signature.ParameterTypes.Count == signature.ParameterTypes.Count &&
             method.Signature.ReturnType.FullName == signature.ReturnType.FullName &&
             method.Signature.ParameterTypes.Select(it => it.FullName).SequenceEqual(signature.ParameterTypes.Select(it => it.FullName)));
+    }
+
+    // il2cpp removes unused methods from interfaces and classes it kept
+    private static bool IsMissing(TypeSignature? declarer, MemberReference method)
+    {
+        var signature = (MethodSignature)method.Signature!;
+        var type = GeneratedDefinition(declarer);
+        if (type == null || DeclaresMethod(declarer, method.Name, signature))
+            return false;
+
+        for (var current = type; current != null; current = current.BaseType?.Resolve())
+        {
+            // An inherited method can be written against other type parameters, so only its shape is compared
+            if (current != type && method.Name != ".ctor" && current.Methods.Any(it => it.Name == method.Name &&
+                    it.Parameters.Count == signature.ParameterTypes.Count && it.GenericParameters.Count == signature.GenericParameterCount))
+                return false;
+        }
+
+        return true;
     }
 
     private static IMethodDescriptor OnDeclarer(MethodDefinition method, TypeSignature declarer, RuntimeAssemblyReferences imports) =>

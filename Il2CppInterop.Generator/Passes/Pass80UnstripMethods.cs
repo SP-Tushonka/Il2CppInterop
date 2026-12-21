@@ -106,7 +106,12 @@ public static class Pass80UnstripMethods
                         newMethod.GenericParameters.Add(newParameter);
                     }
 
-                    if (isICall)
+                    if (isICall && newMethod.Signature!.ParameterTypes.Append(newMethod.Signature.ReturnType).Any(it => it.HoldsObjects()))
+                    {
+                        UnstripTranslator.ReplaceBodyWithException(newMethod, imports);
+                        processedType.NewType.Methods.Add(newMethod);
+                    }
+                    else if (isICall)
                     {
                         var delegateType =
                             UnstripGenerator.CreateDelegateTypeForICallMethod(unityMethod, newMethod, imports);

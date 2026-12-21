@@ -22,6 +22,20 @@ internal static class WrappedStructs
         return type is ByReferenceTypeSignature reference && reference.BaseType.IsWrappedStruct();
     }
 
+    // The engine reads a struct as raw data. The wrapper objects a restored struct holds mean nothing to it
+    public static bool HoldsObjects(this TypeSignature type)
+    {
+        if (type is ByReferenceTypeSignature reference)
+            return reference.BaseType.HoldsObjects();
+
+        if (type is not (TypeDefOrRefSignature or GenericInstanceTypeSignature) || !type.IsValueType)
+            return false;
+
+        return type.Resolve()?.Fields.Any(it => !it.IsStatic &&
+            it.Signature!.FieldType is not (PointerTypeSignature or FunctionPointerTypeSignature or GenericParameterSignature) &&
+            (!it.Signature.FieldType.IsValueType || it.Signature.FieldType.HoldsObjects())) == true;
+    }
+
     public static CilInstruction AddDefaultStruct(this CilInstructionCollection instructions, TypeSignature type, RuntimeAssemblyReferences imports) =>
         instructions.Add(OpCodes.Newobj, imports.Module.DefaultImporter.ImportMethod(
             ReferenceCreator.CreateInstanceMethodReference(".ctor", imports.Module.Void(), type.ToTypeDefOrRef())));

@@ -1,6 +1,7 @@
 using System.Text;
 using AsmResolver.DotNet;
 using AsmResolver.DotNet.Code.Cil;
+using AsmResolver.DotNet.Collections;
 using AsmResolver.DotNet.Signatures;
 using AsmResolver.PE.DotNet.Metadata.Tables;
 using Il2CppInterop.Common;
@@ -43,7 +44,21 @@ public static class UnstripGenerator
                 convertedParameter.Name,
                 convertedParameter.Definition!.Attributes & ~(ParameterAttributes.Optional | ParameterAttributes.HasDefault));
 
+        SetNativeSize(invokeMethod.Parameters.ReturnParameter);
+        foreach (var parameter in invokeMethod.Parameters)
+            SetNativeSize(parameter);
+
         return delegateType;
+    }
+
+    // The engine passes a bool as one byte and a char as two. .NET assumes other sizes for both.
+    private static void SetNativeSize(Parameter parameter)
+    {
+        var elementType = (parameter.ParameterType as CorLibTypeSignature)?.ElementType;
+        if (elementType == ElementType.Boolean)
+            parameter.GetOrCreateDefinition().MarshalDescriptor = new SimpleMarshalDescriptor(NativeType.U1);
+        else if (elementType == ElementType.Char)
+            parameter.GetOrCreateDefinition().MarshalDescriptor = new SimpleMarshalDescriptor(NativeType.U2);
     }
 
     public static void GenerateInvokerMethodBody(MethodDefinition newMethod, FieldDefinition delegateField,

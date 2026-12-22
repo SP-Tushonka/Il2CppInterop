@@ -441,7 +441,44 @@ public static unsafe partial class IL2CPP
             return GenerateDelegateForMissingICall<T>(signature);
         }
 
-        return Marshal.GetDelegateForFunctionPointer<T>(icallPtr);
+        try
+        {
+            return Marshal.GetDelegateForFunctionPointer<T>(icallPtr);
+        }
+        catch (InvalidCastException)
+        {
+            return GenerateDelegateForHookedICall<T>(icallPtr);
+        }
+    }
+
+    // A plugin can replace an engine call with its own delegate, which .NET only returns as the type it was created with
+    private static T GenerateDelegateForHookedICall<T>(IntPtr icallPtr) where T : Delegate
+    {
+        var invoke = typeof(T).GetMethod("Invoke")!;
+        var parameters = invoke.GetParameters().Select(it => it.ParameterType).ToArray();
+
+        var trampoline = new DynamicMethod("(hooked icall delegate) " + typeof(T).FullName,
+            invoke.ReturnType, parameters, typeof(IL2CPP), true);
+        var bodyBuilder = trampoline.GetILGenerator();
+
+        for (var i = 0; i < parameters.Length; i++)
+            bodyBuilder.Emit(OpCodes.Ldarg, (short)i);
+
+        bodyBuilder.Emit(OpCodes.Ldc_I8, icallPtr.ToInt64());
+        bodyBuilder.Emit(OpCodes.Conv_I);
+        bodyBuilder.EmitCalli(OpCodes.Calli, CallingConvention.Cdecl, ToNative(invoke.ReturnType), parameters.Select(ToNative).ToArray());
+        bodyBuilder.Emit(OpCodes.Ret);
+
+        return (T)trampoline.CreateDelegate(typeof(T));
+
+        // The engine passes a bool as one byte and a char as two. .NET would convert both to other sizes.
+        static Type ToNative(Type type)
+        {
+            if (type == typeof(bool))
+                return typeof(byte);
+
+            return type == typeof(char) ? typeof(ushort) : type;
+        }
     }
 
     private static T GenerateDelegateForMissingICall<T>(string signature) where T : Delegate

@@ -317,7 +317,9 @@ public static class ILGeneratorEx
                     body.Add(OpCodes.Call, imports.IL2CPP_il2cpp_object_unbox.Value);
             }
         }
-        else if (originalType.FullName == "System.String")
+        // Only a managed string argument needs marshalling. The `this` of an Il2CppSystem.String
+        // instance method (or field accessor) is already a wrapper and goes through the object path below.
+        else if (originalType.FullName == "System.String" && newType.FullName == "System.String")
         {
             body.AddLoadArgument(argumentIndex);
             body.Add(OpCodes.Call, imports.IL2CPP_ManagedStringToIl2Cpp.Value);

@@ -724,7 +724,7 @@ public static unsafe partial class ClassInjector
                 ?? (parameters != null
                     ? type.GetMethod(methodName, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly, parameters)
                     : null)
-                ?? FindOverrideByName(type, methodName, baseMethod, boundMethods);
+                ?? FindOverrideByName(type, methodName, baseMethod, boundMethods, baseClassPointer, abstractBaseMethods);
 
             if (monoMethodImplementation != null && monoMethodImplementation.IsAbstract)
             {
@@ -858,7 +858,8 @@ public static unsafe partial class ClassInjector
 
     // Il2cpp parameter types that System.Type cannot express, a generic parameter or a wrapped value type such as Nullable<T>,
     // leave the signature lookup no way to match. The override is found by name and arity, compared by il2cpp class when ambiguous.
-    private static MethodInfo? FindOverrideByName(Type type, string methodName, INativeMethodInfoStruct baseMethod, HashSet<MethodInfo> boundMethods)
+    private static MethodInfo? FindOverrideByName(Type type, string methodName, INativeMethodInfoStruct baseMethod, HashSet<MethodInfo> boundMethods,
+        INativeClassStruct baseClass, List<INativeMethodInfoStruct> abstractBaseMethods)
     {
         var candidates = type
             .GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly)
@@ -894,10 +895,50 @@ public static unsafe partial class ClassInjector
             return null;
         }
 
+        // It overrides another overload of the same name and parameter count, taking this slot too would hand it the wrong arguments
+        if (HasOwnSlot(candidates[0], baseClass, abstractBaseMethods))
+        {
+            return null;
+        }
+
         // The il2cpp classes did not confirm the one candidate, binding it is still better than an empty slot
         Logger.Instance.LogDebug("Bound {Method} of {Type} to the il2cpp slot by name, its parameters could not be confirmed",
             candidates[0], type);
         return candidates[0];
+    }
+
+    // An abstract slot is empty in the base vtable (or holds the entry point stub), so the abstract methods are checked as well
+    private static bool HasOwnSlot(MethodInfo method, INativeClassStruct baseClass, List<INativeMethodInfoStruct> abstractBaseMethods)
+    {
+        var wanted = method.GetParameters().Select(it => it.ParameterType).ToArray();
+        var vTable = (VirtualInvokeData*)baseClass.VTable;
+        for (var i = 0; i < baseClass.VTableCount; i++)
+        {
+            if (vTable[i].method != default && HasSignature(UnityVersionHandler.Wrap(vTable[i].method), method, wanted)) return true;
+        }
+
+        return abstractBaseMethods.Exists(it => HasSignature(it, method, wanted));
+    }
+
+    private static bool HasSignature(INativeMethodInfoStruct slot, MethodInfo method, Type[] wanted)
+    {
+        if (slot.ParametersCount != wanted.Length || slot.IsGeneric != method.IsGenericMethod
+            || Marshal.PtrToStringUTF8(slot.Name) != method.Name) return false;
+
+        try
+        {
+            for (var j = 0; j < wanted.Length; j++)
+            {
+                if (SystemTypeFromIl2CppType(UnityVersionHandler.Wrap(slot.Parameters, j).ParameterType) != wanted[j]) return false;
+            }
+
+            return true;
+        }
+        catch (Exception)
+        {
+            // Not expressible as a System.Type, so not known to be its own slot
+            return false;
+        }
     }
 
     // Unity 6000.5 fills an abstract slot with il2cpp's entry point stub instead of leaving it empty. Calling the stub

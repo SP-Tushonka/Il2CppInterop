@@ -46,8 +46,7 @@ public partial class Il2CppObjectBase
         {
             var args = stackalloc IntPtr[1];
             args[0] = other.myPointer;
-            var result = Invoke(semantics.EqualsOverride, semantics.EqualsUnboxesThis, (void**)args);
-            return result != IntPtr.Zero && *(bool*)IL2CPP.il2cpp_object_unbox(result);
+            return InvokeValue<bool>(semantics.EqualsOverride, semantics.EqualsUnboxesThis, (void**)args);
         }
     }
 
@@ -74,8 +73,7 @@ public partial class Il2CppObjectBase
 
         unsafe
         {
-            var result = Invoke(semantics.GetHashCodeOverride, semantics.GetHashCodeUnboxesThis, null);
-            return result == IntPtr.Zero ? myPointer.GetHashCode() : *(int*)IL2CPP.il2cpp_object_unbox(result);
+            return InvokeValue<int>(semantics.GetHashCodeOverride, semantics.GetHashCodeUnboxesThis, null);
         }
     }
 
@@ -110,6 +108,14 @@ public partial class Il2CppObjectBase
         var exception = IntPtr.Zero;
         var result = IL2CPP.il2cpp_runtime_invoke(method, self, args, ref exception);
         Il2CppException.RaiseExceptionIfNecessary(exception);
+        return result;
+    }
+
+    private unsafe T InvokeValue<T>(IntPtr method, bool unboxThis, void** args) where T : unmanaged
+    {
+        var self = unboxThis ? IL2CPP.il2cpp_object_unbox(myPointer) : myPointer;
+        T result;
+        Il2CppException.RaiseExceptionIfNecessary(IL2CPP.InvokeValue(method, self, args, &result));
         return result;
     }
 

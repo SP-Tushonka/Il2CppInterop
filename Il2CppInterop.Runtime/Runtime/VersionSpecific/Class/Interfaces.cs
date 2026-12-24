@@ -22,6 +22,7 @@ namespace Il2CppInterop.Runtime.Runtime.VersionSpecific.Class
         ref byte MinimumAlignment { get; }
         ref int NativeSize { get; }
         ref uint ActualSize { get; }
+        ref uint StackSlotSize { get; }
         ref ushort MethodCount { get; }
         ref ushort FieldCount { get; }
         ref Il2CppClassAttributes Flags { get; }

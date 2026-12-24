@@ -464,6 +464,8 @@ public static unsafe partial class ClassInjector
         classPointer.ElementClass = classPointer.Class = classPointer.CastClass = classPointer.ClassPointer;
         classPointer.NativeSize = -1;
         classPointer.ActualSize = classPointer.InstanceSize = baseClassPointer.InstanceSize;
+        // Shared generic code copies this many bytes per value, so at 0 it hands out leftover memory
+        classPointer.StackSlotSize = (uint)IntPtr.Size;
 
         classPointer.Initialized = true;
         classPointer.InitializedAndNoError = true;

@@ -252,6 +252,8 @@ public static unsafe class EnumInjector
         il2cppEnum.Parent = baseEnum.ClassPointer;
         il2cppEnum.ActualSize = il2cppEnum.InstanceSize =
             (uint)(baseEnum.InstanceSize + GetEnumElementSize(elementClass.ByValArg.Type));
+        // Shared generic code copies this many bytes per value, so at 0 it hands out leftover memory
+        il2cppEnum.StackSlotSize = (uint)GetEnumElementSize(elementClass.ByValArg.Type);
         il2cppEnum.NativeSize = -1;
 
         il2cppEnum.ValueType = true;

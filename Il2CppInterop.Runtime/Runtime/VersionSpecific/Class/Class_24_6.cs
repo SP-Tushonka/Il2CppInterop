@@ -121,6 +121,7 @@ namespace Il2CppInterop.Runtime.Runtime.VersionSpecific.Class
             public NativeStructWrapper(nint ptr) => Pointer = ptr;
             private static int _bitfield0offset = Marshal.OffsetOf<Il2CppClass_24_6>(nameof(Il2CppClass_24_6._bitfield0)).ToInt32();
             private static int _bitfield1offset = Marshal.OffsetOf<Il2CppClass_24_6>(nameof(Il2CppClass_24_6._bitfield1)).ToInt32();
+            private uint _stack_slot_sizeDummy;
             public nint Pointer { get; }
             private Il2CppClass_24_6* _ => (Il2CppClass_24_6*)Pointer;
             public unsafe VirtualInvokeData* VTable => (VirtualInvokeData*)System.IntPtr.Add(Pointer, sizeof(Il2CppClass_24_6));
@@ -136,6 +137,7 @@ namespace Il2CppInterop.Runtime.Runtime.VersionSpecific.Class
             public ref byte MinimumAlignment => ref _->minimumAlignment;
             public ref int NativeSize => ref _->native_size;
             public ref uint ActualSize => ref _->actualSize;
+            public ref uint StackSlotSize => ref _stack_slot_sizeDummy;
             public ref ushort MethodCount => ref _->method_count;
             public ref ushort FieldCount => ref _->field_count;
             public ref Il2CppClassAttributes Flags => ref *(Il2CppClassAttributes*)&_->flags;

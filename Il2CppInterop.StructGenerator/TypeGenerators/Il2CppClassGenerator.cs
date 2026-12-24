@@ -104,6 +104,7 @@ internal class Il2CppClassGenerator : VersionSpecificGenerator
         new ByRefWrapper("byte", "MinimumAlignment", ["minimumAlignment"]),
         new ByRefWrapper("int", "NativeSize", ["native_size"]),
         new ByRefWrapper("uint", "ActualSize", ["actualSize"]),
+        new ByRefWrapper("uint", "StackSlotSize", ["stack_slot_size"], makeDummyIfNotExist: true),
         new ByRefWrapper("ushort", "MethodCount", ["method_count"]),
         new ByRefWrapper("ushort", "FieldCount", ["field_count"]),
         new ByRefWrapper("Il2CppClassAttributes", "Flags", ["flags"]),

@@ -137,6 +137,7 @@ namespace Il2CppInterop.Runtime.Runtime.VersionSpecific.Class
             public ref byte MinimumAlignment => ref _->minimumAlignment;
             public ref int NativeSize => ref _->native_size;
             public ref uint ActualSize => ref _->actualSize;
+            public ref uint StackSlotSize => ref _->stack_slot_size;
             public ref ushort MethodCount => ref _->method_count;
             public ref ushort FieldCount => ref _->field_count;
             public ref Il2CppClassAttributes Flags => ref *(Il2CppClassAttributes*)&_->flags;

@@ -130,6 +130,10 @@ public static class Il2CppClassPointerStore<T>
                 .Single(it => it.GetName().Name == "Il2Cppmscorlib").GetType("Il2Cpp" + targetType.FullName)
                 .TypeHandle);
 
+        // The generated String wrapper stores its class pointer under string
+        if (targetType == typeof(String))
+            NativeClassPtr = Il2CppClassPointerStore<string>.NativeClassPtr;
+
         foreach (var customAttribute in targetType.CustomAttributes)
         {
             if (customAttribute.AttributeType != typeof(AlsoInitializeAttribute)) continue;

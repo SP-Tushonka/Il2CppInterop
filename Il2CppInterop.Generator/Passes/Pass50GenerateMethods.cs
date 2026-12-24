@@ -267,6 +267,14 @@ public static class Pass50GenerateMethods
                         bodyBuilder.Add(OpCodes.Call, needsClassInit ? imports.IL2CPP_InvokeStaticValue.Value : imports.IL2CPP_InvokeValue.Value);
                         bodyBuilder.Add(OpCodes.Stloc, exceptionLocal);
                     }
+                    else if (returnType is GenericParameterSignature)
+                    {
+                        // Only the running instantiation knows whether the result is a struct
+                        bodyBuilder.Add(OpCodes.Ldloca, exceptionLocal);
+                        bodyBuilder.Add(OpCodes.Call,
+                            imports.Module.DefaultImporter.ImportMethod(imports.IL2CPP_InvokeGeneric.Value.MakeGenericInstanceMethod([newMethod.Signature.ReturnType])));
+                        bodyBuilder.Add(OpCodes.Stloc, valueTypeLocal);
+                    }
                     else
                     {
                         bodyBuilder.Add(OpCodes.Ldloca, exceptionLocal);
@@ -303,7 +311,7 @@ public static class Pass50GenerateMethods
                             imports);
                     }
 
-                    if (returnsPlainValue)
+                    if (returnsPlainValue || returnType is GenericParameterSignature)
                         bodyBuilder.Add(OpCodes.Ldloc, valueTypeLocal);
                     else
                         bodyBuilder.EmitPointerToObject(returnType, newMethod.Signature.ReturnType, typeContext, resultVar, false, true);

@@ -52,6 +52,7 @@ public class RuntimeAssemblyReferences
     public Lazy<IMethodDefOrRef> IL2CPP_il2cpp_runtime_invoke { get; private set; }
     public Lazy<IMethodDefOrRef> IL2CPP_InvokeValue { get; private set; }
     public Lazy<IMethodDefOrRef> IL2CPP_InvokeStaticValue { get; private set; }
+    public Lazy<IMethodDefOrRef> IL2CPP_InvokeGeneric { get; private set; }
     public Lazy<IMethodDefOrRef> IL2CPP_il2cpp_runtime_class_init { get; private set; }
     public Lazy<IMethodDefOrRef> IL2CPP_il2cpp_object_unbox { get; private set; }
     public Lazy<IMethodDefOrRef> IL2CPP_GetDirectCallPointer { get; private set; }
@@ -399,6 +400,14 @@ public class RuntimeAssemblyReferences
         {
             var mr = ReferenceCreator.CreateStaticMethodReference("InvokeStaticValue", ResolveType("System.IntPtr"),
                 ResolveType("Il2CppInterop.Runtime.IL2CPP").ToTypeDefOrRef(), ResolveType("System.IntPtr"), ResolveType("System.Void**"), ResolveType("System.Void*"));
+            return mr;
+        });
+
+        IL2CPP_InvokeGeneric = new Lazy<IMethodDefOrRef>(() =>
+        {
+            var gp0 = new GenericParameterSignature(GenericParameterType.Method, 0);
+            var signature = MethodSignature.CreateStatic(gp0, 1, [ResolveType("System.IntPtr"), ResolveType("System.IntPtr"), ResolveType("System.Void**"), ResolveType("System.IntPtr&")]);
+            var mr = new MemberReference(ResolveType("Il2CppInterop.Runtime.IL2CPP").ToTypeDefOrRef(), "InvokeGeneric", signature);
             return mr;
         });
 

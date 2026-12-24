@@ -50,6 +50,8 @@ public class RuntimeAssemblyReferences
     public Lazy<IMethodDefOrRef> IL2CPP_il2cpp_field_static_get_value { get; private set; }
     public Lazy<IMethodDefOrRef> IL2CPP_il2cpp_field_static_set_value { get; private set; }
     public Lazy<IMethodDefOrRef> IL2CPP_il2cpp_runtime_invoke { get; private set; }
+    public Lazy<IMethodDefOrRef> IL2CPP_InvokeValue { get; private set; }
+    public Lazy<IMethodDefOrRef> IL2CPP_InvokeStaticValue { get; private set; }
     public Lazy<IMethodDefOrRef> IL2CPP_il2cpp_runtime_class_init { get; private set; }
     public Lazy<IMethodDefOrRef> IL2CPP_il2cpp_object_unbox { get; private set; }
     public Lazy<IMethodDefOrRef> IL2CPP_GetDirectCallPointer { get; private set; }
@@ -383,6 +385,20 @@ public class RuntimeAssemblyReferences
         {
             var mr = ReferenceCreator.CreateStaticMethodReference("il2cpp_runtime_invoke", ResolveType("System.IntPtr"),
                 ResolveType("Il2CppInterop.Runtime.IL2CPP").ToTypeDefOrRef(), ResolveType("System.IntPtr"), ResolveType("System.IntPtr"), ResolveType("System.Void**"), ResolveType("System.IntPtr&"));
+            return mr;
+        });
+
+        IL2CPP_InvokeValue = new Lazy<IMethodDefOrRef>(() =>
+        {
+            var mr = ReferenceCreator.CreateStaticMethodReference("InvokeValue", ResolveType("System.IntPtr"),
+                ResolveType("Il2CppInterop.Runtime.IL2CPP").ToTypeDefOrRef(), ResolveType("System.IntPtr"), ResolveType("System.IntPtr"), ResolveType("System.Void**"), ResolveType("System.Void*"));
+            return mr;
+        });
+
+        IL2CPP_InvokeStaticValue = new Lazy<IMethodDefOrRef>(() =>
+        {
+            var mr = ReferenceCreator.CreateStaticMethodReference("InvokeStaticValue", ResolveType("System.IntPtr"),
+                ResolveType("Il2CppInterop.Runtime.IL2CPP").ToTypeDefOrRef(), ResolveType("System.IntPtr"), ResolveType("System.Void**"), ResolveType("System.Void*"));
             return mr;
         });
 

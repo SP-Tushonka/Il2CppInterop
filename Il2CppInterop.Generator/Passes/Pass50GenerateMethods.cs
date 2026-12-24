@@ -231,9 +231,19 @@ public static class Pass50GenerateMethods
                         bodyBuilder.Add(OpCodes.Ldsfld, methodRewriteContext.NonGenericMethodInfoPointerField);
                     }
 
+                    // The game writes the result straight into a local, so the local must not be smaller than the game's struct.
+                    // Structs wrapped by a class need the box il2cpp_runtime_invoke makes
+                    var returnType = originalMethod.Signature!.ReturnType;
+                    var returnsPlainValue = returnType.ElementType != ElementType.Void && returnType is not GenericParameterSignature && !returnType.IsPointerLike() &&
+                                            returnType.IsValueType() && newMethod.Signature.ReturnType.IsValueType() &&
+                                            (returnType.IsPrimitive() || !context.GetNewTypeForOriginal(returnType.Resolve()!).IsSizeUncertain);
+                    // The static constructor of the wrapper initializes every other class
+                    var needsClassInit = originalMethod.IsStatic && !typeContext.OriginalType.IsBeforeFieldInit;
+
                     if (originalMethod.IsStatic)
                     {
-                        bodyBuilder.Add(OpCodes.Ldc_I4_0);
+                        if (!returnsPlainValue || !needsClassInit)
+                            bodyBuilder.Add(OpCodes.Ldc_I4_0);
                     }
                     else if (typeContext.OriginalType.IsInterface)
                     {
@@ -250,9 +260,19 @@ public static class Pass50GenerateMethods
                     }
 
                     bodyBuilder.Add(OpCodes.Ldloc, argArray);
-                    bodyBuilder.Add(OpCodes.Ldloca, exceptionLocal);
-                    bodyBuilder.Add(OpCodes.Call, imports.IL2CPP_il2cpp_runtime_invoke.Value);
-                    bodyBuilder.Add(OpCodes.Stloc, resultVar);
+                    if (returnsPlainValue)
+                    {
+                        bodyBuilder.Add(OpCodes.Ldloca, valueTypeLocal);
+                        bodyBuilder.Add(OpCodes.Conv_U);
+                        bodyBuilder.Add(OpCodes.Call, needsClassInit ? imports.IL2CPP_InvokeStaticValue.Value : imports.IL2CPP_InvokeValue.Value);
+                        bodyBuilder.Add(OpCodes.Stloc, exceptionLocal);
+                    }
+                    else
+                    {
+                        bodyBuilder.Add(OpCodes.Ldloca, exceptionLocal);
+                        bodyBuilder.Add(OpCodes.Call, imports.IL2CPP_il2cpp_runtime_invoke.Value);
+                        bodyBuilder.Add(OpCodes.Stloc, resultVar);
+                    }
 
                     // il2cpp got its own box of a struct passed as an interface, so the changes it made are copied back
                     for (var i = 0; i < newMethod.Parameters.Count; i++)
@@ -283,8 +303,10 @@ public static class Pass50GenerateMethods
                             imports);
                     }
 
-                    bodyBuilder.EmitPointerToObject(originalMethod.Signature!.ReturnType, newMethod.Signature.ReturnType, typeContext,
-                        resultVar, false, true);
+                    if (returnsPlainValue)
+                        bodyBuilder.Add(OpCodes.Ldloc, valueTypeLocal);
+                    else
+                        bodyBuilder.EmitPointerToObject(returnType, newMethod.Signature.ReturnType, typeContext, resultVar, false, true);
 
                     bodyBuilder.Add(OpCodes.Ret);
                 }

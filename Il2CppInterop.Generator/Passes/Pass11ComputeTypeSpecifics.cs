@@ -1,4 +1,6 @@
+using AsmResolver.DotNet;
 using AsmResolver.DotNet.Signatures;
+using AsmResolver.PE.DotNet.Metadata.Tables;
 using Il2CppInterop.Generator.Contexts;
 using Il2CppInterop.Generator.Extensions;
 
@@ -31,7 +33,11 @@ public static class Pass11ComputeTypeSpecifics
 
             var fieldType = originalField.Signature!.FieldType;
             if (fieldType.IsPrimitive() || fieldType is PointerTypeSignature)
+            {
+                typeContext.HasOwnMarshalledSize |= fieldType.ElementType is ElementType.Boolean or ElementType.Char;
                 continue;
+            }
+
             if (fieldType.FullName == "System.String" || fieldType.FullName == "System.Object"
                 || fieldType is ArrayBaseTypeSignature or ByReferenceTypeSignature or GenericParameterSignature or GenericInstanceTypeSignature)
             {
@@ -46,8 +52,23 @@ public static class Pass11ComputeTypeSpecifics
                 typeContext.ComputedTypeSpecifics = TypeRewriteContext.TypeSpecifics.NonBlittableStruct;
                 return;
             }
+
+            typeContext.HasOwnMarshalledSize |= fieldTypeContext.HasOwnMarshalledSize;
+            typeContext.IsSizeUncertain |= fieldTypeContext.IsSizeUncertain;
         }
 
+        // The metadata has one number for the declared and the marshalled size. A single bool or char never marshals to more
+        // than four bytes, so a larger number is the declared size of a fixed buffer
+        var size = typeContext.OriginalType.ClassLayout?.ClassSize ?? 0;
+        if (size > 4 && HasSinglePrimitiveField(typeContext.OriginalType))
+            typeContext.HasOwnMarshalledSize = false;
+        typeContext.IsSizeUncertain |= typeContext.HasOwnMarshalledSize && size > 0;
         typeContext.ComputedTypeSpecifics = TypeRewriteContext.TypeSpecifics.BlittableStruct;
+    }
+
+    private static bool HasSinglePrimitiveField(TypeDefinition type)
+    {
+        var fields = type.Fields.Where(field => !field.IsStatic).ToArray();
+        return fields.Length == 1 && fields[0].Signature!.FieldType.IsPrimitive();
     }
 }

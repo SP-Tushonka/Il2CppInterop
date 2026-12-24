@@ -35,6 +35,16 @@ public class TypeRewriteContext
 
     public TypeSpecifics ComputedTypeSpecifics;
 
+    /// <summary>
+    ///     Whether the struct holds a bool or a char, so its marshalled size can differ from its size in memory
+    /// </summary>
+    public bool HasOwnMarshalledSize;
+
+    /// <summary>
+    ///     Whether the generated struct can be smaller than the one the game uses
+    /// </summary>
+    public bool IsSizeUncertain;
+
     public TypeRewriteContext(AssemblyRewriteContext assemblyContext, TypeDefinition? originalType,
         TypeDefinition newType)
     {

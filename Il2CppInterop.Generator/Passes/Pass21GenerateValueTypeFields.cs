@@ -28,6 +28,10 @@ public static class Pass21GenerateValueTypeFields
                     var newType = typeContext.NewType;
                     newType.Attributes = (newType.Attributes & ~TypeAttributes.LayoutMask) |
                                          TypeAttributes.ExplicitLayout;
+                    // Fixed buffers and other structs with a declared size have fewer fields than bytes
+                    var layout = typeContext.OriginalType.ClassLayout;
+                    if (layout != null)
+                        newType.ClassLayout = new ClassLayout(layout.PackingSize, typeContext.HasOwnMarshalledSize ? 0 : layout.ClassSize);
 
                     ILGeneratorEx.GenerateBoxMethod(assemblyContext.Imports, newType, typeContext.ClassPointerFieldRef,
                         il2CppSystemTypeRef);

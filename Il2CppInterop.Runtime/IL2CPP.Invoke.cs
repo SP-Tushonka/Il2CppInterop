@@ -58,6 +58,48 @@ public static unsafe partial class IL2CPP
         return exception;
     }
 
+    /// <summary>
+    ///     Call a game method that returns a type parameter. Structs and primitives are returned without boxing them
+    /// </summary>
+    /// <param name="method">Method to call</param>
+    /// <param name="obj">Receiver as il2cpp_runtime_invoke takes it, zero for a static method</param>
+    /// <param name="args">Argument pointers as il2cpp_runtime_invoke takes them</param>
+    /// <param name="exception">Exception the method threw, or zero</param>
+    /// <typeparam name="T">What the type parameter stands for</typeparam>
+    /// <returns>The returned value, default when the method threw</returns>
+    public static T? InvokeGeneric<T>(IntPtr method, IntPtr obj, void** args, out IntPtr exception)
+    {
+        if (typeof(T).IsValueType && GenericReturn<T>.FitsLocal)
+        {
+            T result = default!;
+            exception = obj == IntPtr.Zero
+                ? InvokeStaticValue(method, args, Unsafe.AsPointer(ref result))
+                : InvokeValue(method, obj, args, Unsafe.AsPointer(ref result));
+            return result;
+        }
+
+        exception = IntPtr.Zero;
+        var returned = il2cpp_runtime_invoke(method, obj, args, ref exception);
+        if (exception != IntPtr.Zero)
+            return default;
+
+        var value = PointerToValueGeneric<T>(returned, false, true);
+        if (typeof(T).IsValueType && returned != IntPtr.Zero)
+        {
+            uint align = 0;
+            GenericReturn<T>.FitsLocal = il2cpp_class_value_size(il2cpp_object_get_class(returned), ref align) <= Unsafe.SizeOf<T>();
+        }
+
+        return value;
+    }
+
+    // Only a box tells the size the game uses for a T, and making it runs the static constructor of the struct.
+    // So the first call for every T makes one, and so does every call for a T that is larger in the game
+    private static class GenericReturn<T>
+    {
+        public static bool FitsLocal;
+    }
+
     private static class Invoker
     {
         private const uint CppExceptionCode = 0xE06D7363;

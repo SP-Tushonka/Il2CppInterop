@@ -251,6 +251,7 @@ public static unsafe partial class ClassInjector
                 var target = UnityVersionHandler.Wrap((Il2CppTypeStruct*)waiting.Target);
                 target.Data = type.Data;
                 target.Type = type.Type;
+                target.ValueType = type.ValueType && !target.ByRef;
             }
             catch (Exception exception)
             {
@@ -537,6 +538,7 @@ public static unsafe partial class ClassInjector
                 duplicatedType.Type = classType.Type;
                 duplicatedType.ByRef = classType.ByRef;
                 duplicatedType.Pinned = classType.Pinned;
+                duplicatedType.ValueType = classType.ValueType;
 
                 if (standIn == fieldType)
                     _injectedFieldTypes[(fieldType, fieldAttributes)] = duplicatedType.Pointer;

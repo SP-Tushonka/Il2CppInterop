@@ -334,6 +334,7 @@ public static unsafe class EnumInjector
         enumConstType.Type = Il2CppTypeEnum.IL2CPP_TYPE_VALUETYPE;
         enumConstType.ByRef = false;
         enumConstType.Pinned = false;
+        enumConstType.ValueType = true;
 
         for (var i = 1; i < il2cppEnum.FieldCount; i++)
         {

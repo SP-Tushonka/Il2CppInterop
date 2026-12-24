@@ -293,6 +293,13 @@ public static unsafe class EnumInjector
                 il2cppEnum.Interfaces[i].depth++;
             }
         }
+        else
+        {
+            // il2cpp needs these to call interface methods on the enum, like IConvertible.GetTypeCode.
+            // The vtable is a copy of System.Enum's, so its offsets can be reused
+            il2cppEnum.InterfaceOffsets = baseEnum.InterfaceOffsets;
+            il2cppEnum.InterfaceOffsetsCount = baseEnum.InterfaceOffsetsCount;
+        }
 
         var enumValues = Enum.GetValues(type);
         var enumNames = Enum.GetNames(type);
@@ -319,8 +326,9 @@ public static unsafe class EnumInjector
 
         var enumConstType = UnityVersionHandler.NewType();
         enumConstType.Data = il2cppEnum.ThisArg.Data;
-        enumConstType.Attrs = (ushort)(FieldAttributes.Private | FieldAttributes.Family | FieldAttributes.InitOnly |
-                                        FieldAttributes.Literal | FieldAttributes.HasDefault);
+        // The game looks values up by name, so they have to be public static like in a normal enum
+        enumConstType.Attrs = (ushort)(FieldAttributes.Public | FieldAttributes.Static | FieldAttributes.Literal |
+                                        FieldAttributes.HasDefault);
         enumConstType.Type = Il2CppTypeEnum.IL2CPP_TYPE_VALUETYPE;
         enumConstType.ByRef = false;
         enumConstType.Pinned = false;
@@ -345,7 +353,7 @@ public static unsafe class EnumInjector
             il2cppEnum.TypeHierarchy[i] = baseEnum.TypeHierarchy[i];
         il2cppEnum.TypeHierarchy[il2cppEnum.TypeHierarchyDepth - 1] = il2cppEnum.ClassPointer;
 
-        RuntimeSpecificsStore.SetClassInfo(il2cppEnum.Pointer, true);
+        // No SetClassInfo here, it's for types with a managed object behind them and an enum has none
         Il2CppClassPointerStore.SetNativeClassPointer(type, il2cppEnum.Pointer);
 
         InjectorHelpers.AddTypeToLookup(type, il2cppEnum.Pointer);

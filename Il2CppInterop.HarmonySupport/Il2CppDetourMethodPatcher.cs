@@ -669,7 +669,7 @@ internal unsafe class Il2CppDetourMethodPatcher : MethodPatcher
             il.Emit(OpCodes.Conv_I);
             // We don't handle byref structs on x86 yet but we're yet to encounter those
             il.Emit(TrampolineHelpers.IsPassedByValue(managedParamType) ? OpCodes.Ldarga_S : OpCodes.Ldarg, argIndex);
-            // il2cpp boxes a Nullable<T> as just its T, even a box from il2cpp_object_new reports the T class
+            // il2cpp boxes a Nullable<T> as just its T
             il.Emit(OpCodes.Call, AccessTools.Method(typeof(IL2CPP),
                 IL2CPP.IsIl2CppNullable(managedParamType) ? nameof(IL2CPP.BoxNullable) : nameof(IL2CPP.il2cpp_value_box)));
         }

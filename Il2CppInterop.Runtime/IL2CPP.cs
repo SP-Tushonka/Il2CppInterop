@@ -542,7 +542,20 @@ public static unsafe partial class IL2CPP
     /// </summary>
     public static IntPtr RebuildNullableBox(IntPtr nullableClass, IntPtr boxed)
     {
+        if (boxed != IntPtr.Zero && il2cpp_object_get_class(boxed) == nullableClass)
+            return BoxNullable(nullableClass, il2cpp_object_unbox(boxed));
+
         return CreateNullableBox(nullableClass, boxed == IntPtr.Zero ? IntPtr.Zero : boxed + IntPtr.Size * 2);
+    }
+
+    internal static IntPtr GetNullableValue(IntPtr box, IntPtr valueClass)
+    {
+        var klass = il2cpp_object_get_class(box);
+        if (il2cpp_class_get_name_(klass) != "Nullable`1")
+            return IntPtr.Zero;
+
+        var layout = GetNullableLayout(klass);
+        return layout.ValueClass == valueClass ? il2cpp_object_unbox(box) + layout.ValueOffset : IntPtr.Zero;
     }
 
     // Interface calls ask these of every resolved method, and the answer for a method or class never changes
@@ -1393,8 +1406,22 @@ public static unsafe partial class IL2CPP
     [DllImport("GameAssembly", CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
     public static extern IntPtr il2cpp_object_get_virtual_method(IntPtr obj, IntPtr method);
 
-    [DllImport("GameAssembly", CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
-    public static extern IntPtr il2cpp_object_new(IntPtr klass);
+    [DllImport("GameAssembly", EntryPoint = "il2cpp_object_new", CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
+    private static extern IntPtr AllocateObject(IntPtr klass);
+
+    public static IntPtr il2cpp_object_new(IntPtr klass)
+    {
+        var obj = AllocateObject(klass);
+        // il2cpp makes and clears a T when asked for a Nullable<T>. The GC finds the references in an object through its
+        // class, so the class has to match the layout that gets written into it
+        if (obj != IntPtr.Zero && *(IntPtr*)obj != klass)
+        {
+            new Span<byte>((void*)il2cpp_object_unbox(obj), (int)il2cpp_class_instance_size(klass) - 2 * IntPtr.Size).Clear();
+            *(IntPtr*)obj = klass;
+        }
+
+        return obj;
+    }
 
     public static IntPtr il2cpp_object_unbox(IntPtr obj) => obj + 2 * IntPtr.Size;
 

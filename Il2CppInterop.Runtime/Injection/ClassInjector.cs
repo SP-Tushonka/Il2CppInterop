@@ -582,7 +582,6 @@ public static unsafe partial class ClassInjector
         var finalizeMethod = UnityVersionHandler.Wrap(methodPointerArray[0]);
 
         if (!type.IsAbstract) methodPointerArray[1] = ConvertStaticMethod(CreateEmptyCtor(type, FindInjectedFields(type)), ".ctor", classPointer);
-        var infos = new Dictionary<(string, int, bool), int>(eligibleMethods.Length);
         for (var i = 0; i < eligibleMethods.Length; i++)
         {
             var methodInfo = eligibleMethods[i];
@@ -591,7 +590,6 @@ public static unsafe partial class ClassInjector
                 InflatedMethodFromContextDictionary.TryAdd((IntPtr)methodInfoPointer, (methodInfo, new ConcurrentDictionary<IntPtr, IntPtr>()));
             if (methodInfo.IsVirtual && UnityVersionHandler.Wrap(methodInfoPointer).MethodPointer != IntPtr.Zero)
                 InjectedVirtualMethods[methodInfo] = (IntPtr)methodInfoPointer;
-            infos[(methodInfo.Name, methodInfo.GetParameters().Length, methodInfo.IsGenericMethod)] = i + methodsOffset;
         }
 
         var vTablePointer = (VirtualInvokeData*)classPointer.VTable;
@@ -720,10 +718,8 @@ public static unsafe partial class ClassInjector
                 }
             }
 
-            var monoMethodImplementation = FindBaseInterfaceImplementation(type, baseClassPointer, i, baseMethod.ParametersCount)
-                ?? (parameters != null
-                    ? type.GetMethod(methodName, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly, parameters)
-                    : null)
+            var monoMethodImplementation = FindBaseInterfaceImplementation(type, baseClassPointer, i)
+                ?? (parameters != null ? FindOverrideByParameters(type, methodName, parameters, baseClassPointer, abstractBaseMethods) : null)
                 ?? FindOverrideByName(type, methodName, baseMethod, boundMethods, baseClassPointer, abstractBaseMethods);
 
             if (monoMethodImplementation != null && monoMethodImplementation.IsAbstract)
@@ -771,10 +767,10 @@ public static unsafe partial class ClassInjector
             {
                 var vTableMethod = UnityVersionHandler.Wrap(interfaces[i].Methods[j]);
                 var methodName = Marshal.PtrToStringUTF8(vTableMethod.Name);
-                var methodIndex = FindInterfaceImplementation(mapping, methodName, vTableMethod.ParametersCount, vTableMethod.IsGeneric, eligibleMethods, methodsOffset, infos);
+                var methodIndex = FindInterfaceImplementation(mapping, methodName, vTableMethod, eligibleMethods, methodsOffset);
                 if (methodIndex < 0)
                 {
-                    var inherited = FindBaseClassMethod(baseClassPointer, methodName, vTableMethod.ParametersCount);
+                    var inherited = FindBaseClassMethod(baseClassPointer, methodName, vTableMethod);
                     if (inherited != null)
                     {
                         vTablePointer[index].method = inherited.MethodInfoPointer;
@@ -856,6 +852,21 @@ public static unsafe partial class ClassInjector
         });
     }
 
+    private static MethodInfo? FindOverrideByParameters(Type type, string methodName, Type[] parameters, INativeClassStruct baseClass,
+        List<INativeMethodInfoStruct> abstractBaseMethods)
+    {
+        var method = type.GetMethod(methodName, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly, parameters);
+
+        // GetMethod also accepts a method whose parameters are only compatible, which can be the override of another overload
+        if (method != null && !method.GetParameters().Select(it => it.ParameterType).SequenceEqual(parameters)
+                           && HasOwnSlot(method, baseClass, abstractBaseMethods))
+        {
+            return null;
+        }
+
+        return method;
+    }
+
     // Il2cpp parameter types that System.Type cannot express, a generic parameter or a wrapped value type such as Nullable<T>,
     // leave the signature lookup no way to match. The override is found by name and arity, compared by il2cpp class when ambiguous.
     private static MethodInfo? FindOverrideByName(Type type, string methodName, INativeMethodInfoStruct baseMethod, HashSet<MethodInfo> boundMethods,
@@ -884,7 +895,7 @@ public static unsafe partial class ClassInjector
         // Several slots can share a name and a parameter count, so a method only goes into more than one of them
         // when every parameter was compared. Otherwise it takes the first and the rest keep the base implementation.
         var confirmed = Array.TrueForAll(baseClasses, it => it != IntPtr.Zero);
-        var matches = candidates.Where(it => ParametersMatch(it, baseClasses)).ToArray();
+        var matches = candidates.Where(it => CountEqualParameters(it, baseMethod) >= 0).ToArray();
         if (matches.Length == 1)
         {
             return confirmed || !boundMethods.Contains(matches[0]) ? matches[0] : null;
@@ -910,35 +921,89 @@ public static unsafe partial class ClassInjector
     // An abstract slot is empty in the base vtable (or holds the entry point stub), so the abstract methods are checked as well
     private static bool HasOwnSlot(MethodInfo method, INativeClassStruct baseClass, List<INativeMethodInfoStruct> abstractBaseMethods)
     {
-        var wanted = method.GetParameters().Select(it => it.ParameterType).ToArray();
         var vTable = (VirtualInvokeData*)baseClass.VTable;
         for (var i = 0; i < baseClass.VTableCount; i++)
         {
-            if (vTable[i].method != default && HasSignature(UnityVersionHandler.Wrap(vTable[i].method), method, wanted)) return true;
+            if (vTable[i].method != default && HasSignature(UnityVersionHandler.Wrap(vTable[i].method), method)) return true;
         }
 
-        return abstractBaseMethods.Exists(it => HasSignature(it, method, wanted));
+        return abstractBaseMethods.Exists(it => HasSignature(it, method));
     }
 
-    private static bool HasSignature(INativeMethodInfoStruct slot, MethodInfo method, Type[] wanted)
+    private static bool HasSignature(INativeMethodInfoStruct slot, MethodInfo method)
     {
-        if (slot.ParametersCount != wanted.Length || slot.IsGeneric != method.IsGenericMethod
-            || Marshal.PtrToStringUTF8(slot.Name) != method.Name) return false;
+        return IsOverload(method, Marshal.PtrToStringUTF8(slot.Name), slot) && CountEqualParameters(method, slot) == slot.ParametersCount;
+    }
 
-        try
+    private static bool IsOverload(MethodInfo method, string? methodName, INativeMethodInfoStruct slot)
+    {
+        return method.Name == methodName && method.GetParameters().Length == slot.ParametersCount && method.IsGenericMethod == slot.IsGeneric;
+    }
+
+    // Without a method that takes the parameters of the slot, the last one with its name and parameter count is used
+    private static int FindOverload(MethodInfo[] methods, string? methodName, INativeMethodInfoStruct slot)
+    {
+        var overloads = new List<int>();
+        for (var i = 0; i < methods.Length; i++)
         {
-            for (var j = 0; j < wanted.Length; j++)
+            if (IsOverload(methods[i], methodName, slot)) overloads.Add(i);
+        }
+
+        if (overloads.Count < 2) return overloads.Count == 0 ? -1 : overloads[0];
+
+        var found = -1;
+        var foundEqual = -1;
+        foreach (var index in overloads)
+        {
+            var equal = CountEqualParameters(methods[index], slot);
+            if (equal > foundEqual || foundEqual < 0)
             {
-                if (SystemTypeFromIl2CppType(UnityVersionHandler.Wrap(slot.Parameters, j).ParameterType) != wanted[j]) return false;
+                found = index;
+                foundEqual = equal;
+            }
+        }
+
+        return found;
+    }
+
+    // -1 when a parameter differs. A type that has neither a System.Type nor a class is not counted
+    private static int CountEqualParameters(MethodInfo method, INativeMethodInfoStruct slot)
+    {
+        var equal = 0;
+        var parameters = method.GetParameters();
+        for (var i = 0; i < parameters.Length; i++)
+        {
+            var type = parameters[i].ParameterType;
+            var slotType = UnityVersionHandler.Wrap(slot.Parameters, i).ParameterType;
+            if (type.IsByRef != UnityVersionHandler.Wrap(slotType).ByRef) return -1;
+
+            try
+            {
+                if (SystemTypeFromIl2CppType(slotType) == type)
+                {
+                    equal++;
+                    continue;
+                }
+            }
+            catch (Exception)
+            {
+                // The classes decide
             }
 
-            return true;
+            try
+            {
+                var slotClass = IL2CPP.il2cpp_class_from_il2cpp_type((IntPtr)slotType);
+                var typeClass = Il2CppClassPointerStore.GetNativeClassPointer(StandIn(type.IsByRef ? type.GetElementType()! : type));
+                if (slotClass == IntPtr.Zero || typeClass == IntPtr.Zero) continue;
+                if (slotClass != typeClass) return -1;
+                equal++;
+            }
+            catch (Exception)
+            {
+            }
         }
-        catch (Exception)
-        {
-            // Not expressible as a System.Type, so not known to be its own slot
-            return false;
-        }
+
+        return equal;
     }
 
     // Unity 6000.5 fills an abstract slot with il2cpp's entry point stub instead of leaving it empty. Calling the stub
@@ -1028,33 +1093,6 @@ public static unsafe partial class ClassInjector
         }
     }
 
-    private static bool ParametersMatch(MethodInfo candidate, IntPtr[] baseClasses)
-    {
-        var parameters = candidate.GetParameters();
-        for (var i = 0; i < parameters.Length; i++)
-        {
-            IntPtr candidateClass;
-            try
-            {
-                candidateClass = Il2CppClassPointerStore.GetNativeClassPointer(StandIn(parameters[i].ParameterType));
-            }
-            catch (Exception)
-            {
-                continue;
-            }
-
-            // A type neither side can name cannot rule the candidate out, the parameters that do have a class decide
-            if (candidateClass == IntPtr.Zero || baseClasses[i] == IntPtr.Zero) continue;
-
-            if (candidateClass != baseClasses[i])
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
     // A value type declared in a plugin assembly has no il2cpp class, converting a method that uses it would crash on the null pointer
     private static bool IsIl2CppBacked(Type type)
     {
@@ -1082,7 +1120,7 @@ public static unsafe partial class ClassInjector
 
     // Base slots inside an interface block resolve through the managed interface map, which knows explicit implementations.
     // The caller falls back to a plain name lookup, so a slot this cannot serve has to come back as null rather than throw.
-    private static MethodInfo? FindBaseInterfaceImplementation(Type type, INativeClassStruct baseClass, int slot, int parameterCount)
+    private static MethodInfo? FindBaseInterfaceImplementation(Type type, INativeClassStruct baseClass, int slot)
     {
         try
         {
@@ -1130,20 +1168,14 @@ public static unsafe partial class ClassInjector
                 if (vTableMethod == null)
                     return null;
 
-                var interfaceMethodName = Marshal.PtrToStringUTF8(vTableMethod.Name);
                 var map = type.GetInterfaceMap(managedInterface);
-                for (var j = 0; j < map.InterfaceMethods.Length; j++)
-                {
-                    var interfaceMethod = map.InterfaceMethods[j];
-                    if (interfaceMethod.Name != interfaceMethodName || interfaceMethod.GetParameters().Length != parameterCount)
-                        continue;
+                var index = FindOverload(map.InterfaceMethods, Marshal.PtrToStringUTF8(vTableMethod.Name), vTableMethod);
+                if (index < 0)
+                    return null;
 
-                    // An abstract type can leave an interface slot unimplemented, and the map holds null for it
-                    var target = map.TargetMethods[j];
-                    return target?.DeclaringType == type ? target : null;
-                }
-
-                return null;
+                // An abstract type can leave an interface slot unimplemented, and the map holds null for it
+                var target = map.TargetMethods[index];
+                return target?.DeclaringType == type ? target : null;
             }
         }
         catch (Exception exception)
@@ -1156,50 +1188,63 @@ public static unsafe partial class ClassInjector
 
     // Explicit implementations carry the interface name in the method name, so the runtime's mapping is asked first.
     // The name lookup covers interfaces handed over as raw class pointers.
-    private static int FindInterfaceImplementation(InterfaceMapping? mapping, string methodName, int parameterCount, bool isGeneric,
-        MethodInfo[] eligibleMethods, int methodsOffset, Dictionary<(string, int, bool), int> infos)
+    private static int FindInterfaceImplementation(InterfaceMapping? mapping, string? methodName, INativeMethodInfoStruct interfaceMethod,
+        MethodInfo[] eligibleMethods, int methodsOffset)
     {
-        if (mapping.HasValue)
+        int index;
+        if (mapping.HasValue && (index = FindOverload(mapping.Value.InterfaceMethods, methodName, interfaceMethod)) >= 0)
         {
-            var map = mapping.Value;
-            for (var i = 0; i < map.InterfaceMethods.Length; i++)
+            var target = mapping.Value.TargetMethods[index];
+            if (!target.DeclaringType!.IsInterface)
             {
-                var interfaceMethod = map.InterfaceMethods[i];
-                if (interfaceMethod.Name != methodName || interfaceMethod.GetParameters().Length != parameterCount || interfaceMethod.IsGenericMethod != isGeneric)
-                    continue;
-
-                var target = map.TargetMethods[i];
-                if (target.DeclaringType!.IsInterface)
-                    break;
-
                 var eligibleIndex = Array.IndexOf(eligibleMethods, target);
                 return eligibleIndex < 0 ? -1 : eligibleIndex + methodsOffset;
             }
         }
 
-        return infos.TryGetValue((methodName, parameterCount, isGeneric), out var methodIndex) ? methodIndex : -1;
+        index = FindOverload(eligibleMethods, methodName, interfaceMethod);
+        return index < 0 ? -1 : index + methodsOffset;
     }
 
     // An interface method implemented by a base class is not in this type's own method table, the base class carries it
-    private static INativeMethodInfoStruct FindBaseClassMethod(INativeClassStruct klass, string methodName, int parameterCount)
+    private static INativeMethodInfoStruct? FindBaseClassMethod(INativeClassStruct klass, string? methodName, INativeMethodInfoStruct interfaceMethod)
     {
+        INativeMethodInfoStruct? first = null;
         var current = klass;
         while (current != null)
         {
             for (var i = 0; i < current.MethodCount; i++)
             {
                 var method = UnityVersionHandler.Wrap(current.Methods[i]);
-                if (method.MethodPointer == IntPtr.Zero || method.ParametersCount != parameterCount)
+                if (method.MethodPointer == IntPtr.Zero || method.ParametersCount != interfaceMethod.ParametersCount)
                     continue;
 
-                if (Marshal.PtrToStringUTF8(method.Name) == methodName)
+                if (Marshal.PtrToStringUTF8(method.Name) != methodName)
+                    continue;
+
+                if (HasSameParameters(method, interfaceMethod))
                     return method;
+                first ??= method;
             }
 
             current = current.Parent != default ? UnityVersionHandler.Wrap(current.Parent) : null;
         }
 
-        return null;
+        return first;
+    }
+
+    private static bool HasSameParameters(INativeMethodInfoStruct method, INativeMethodInfoStruct other)
+    {
+        for (var i = 0; i < method.ParametersCount; i++)
+        {
+            var type = UnityVersionHandler.Wrap(method.Parameters, i).ParameterType;
+            var otherType = UnityVersionHandler.Wrap(other.Parameters, i).ParameterType;
+            if (UnityVersionHandler.Wrap(type).ByRef != UnityVersionHandler.Wrap(otherType).ByRef
+                || IL2CPP.il2cpp_class_from_il2cpp_type((IntPtr)type) != IL2CPP.il2cpp_class_from_il2cpp_type((IntPtr)otherType))
+                return false;
+        }
+
+        return true;
     }
 
     private static bool IsFieldEligible(FieldInfo field)

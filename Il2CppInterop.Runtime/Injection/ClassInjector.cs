@@ -751,6 +751,9 @@ public static unsafe partial class ClassInjector
 
             if (vTablePointer[i].method == default || vTablePointer[i].methodPtr == IntPtr.Zero)
             {
+                // An injected base class can leave out an interface method. It was reported when that class was registered
+                if (IsInterfaceMethod(baseMethod)) continue;
+
                 throw new Exception($"No method found for vtable entry {methodName}({DescribeParameters(baseMethod)})");
             }
         }
@@ -783,6 +786,8 @@ public static unsafe partial class ClassInjector
                         "Type {Type} does not implement {Interface}.{Method} of il2cpp, a call from il2cpp to it will crash. Declare `{Signature}`{NearMisses}",
                         type, Marshal.PtrToStringUTF8(interfaces[i].Name), methodName, DescribeSignature(methodName, vTableMethod),
                         DescribeNearMisses(type, methodName));
+                    vTablePointer[index].method = vTableMethod.MethodInfoPointer;
+                    vTablePointer[index].methodPtr = IntPtr.Zero;
                     ++index;
                     continue;
                 }
@@ -1116,6 +1121,11 @@ public static unsafe partial class ClassInjector
     {
         var inherited = type.BaseType?.GetInterfaces() ?? Array.Empty<Type>();
         return type.GetInterfaces().Where(it => !inherited.Contains(it) && IsIl2CppInterface(it)).ToArray();
+    }
+
+    private static bool IsInterfaceMethod(INativeMethodInfoStruct method)
+    {
+        return UnityVersionHandler.Wrap(method.Class).Flags.HasFlag(Il2CppClassAttributes.TYPE_ATTRIBUTE_INTERFACE);
     }
 
     // Base slots inside an interface block resolve through the managed interface map, which knows explicit implementations.

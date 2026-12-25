@@ -1646,6 +1646,7 @@ public static unsafe partial class ClassInjector
 
         try
         {
+            Il2CppObjectBase.LeaveReclaimed();
             var handle = GCHandle.FromIntPtr(gcHandle);
             if (handle.Target is Il2CppObjectBase managed && managed.TryOutliveGame(ptr))
                 return;

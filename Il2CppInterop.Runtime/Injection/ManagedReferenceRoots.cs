@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Il2CppInterop.Common;
+using Il2CppInterop.Runtime.InteropTypes;
 using Il2CppInterop.Runtime.Runtime;
 using Microsoft.Extensions.Logging;
 
@@ -90,6 +91,7 @@ internal static unsafe class ManagedReferenceRoots
         GC.Collect();
 
         s_Live.Clear();
+        Il2CppObjectBase.LeaveReclaimed();
         Il2CppObjectPool.CollectLive(s_Live);
         var count = s_Live.Count;
         if (count == 0)

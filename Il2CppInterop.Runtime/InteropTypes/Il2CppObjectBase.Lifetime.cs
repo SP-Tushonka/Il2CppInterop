@@ -9,6 +9,7 @@ public partial class Il2CppObjectBase
 {
     private static readonly object ourLifetimeLock = new();
     private static readonly ConcurrentDictionary<IntPtr, bool> ourLeavableClasses = new();
+    private static readonly ConcurrentQueue<Il2CppObjectBase> ourReclaimed = new();
 
     private Lifetime myLifetime;
 
@@ -23,9 +24,6 @@ public partial class Il2CppObjectBase
         /// <summary>No object yet, or finalized</summary>
         None,
 
-        /// <summary>The pointer can be handed out. Every ordinary wrapper stays here</summary>
-        Open,
-
         /// <summary>
         ///     il2cpp found an injected object unreachable once. A pointer handed out just before that may have reached
         ///     the game since, so it takes a second time without anyone asking for the pointer
@@ -34,6 +32,12 @@ public partial class Il2CppObjectBase
 
         /// <summary>Only managed code can still hold an injected object, its managed half holds the il2cpp object</summary>
         Kept,
+
+        /// <summary>The pointer can be handed out. Every ordinary wrapper stays here</summary>
+        Open,
+
+        /// <summary>The pointer of a kept object was asked for. Both halves hold each other until <see cref="LeaveReclaimed"/></summary>
+        Reclaimed,
     }
 
     /// <summary>
@@ -45,22 +49,57 @@ public partial class Il2CppObjectBase
         if (myGcHandle == 0 || !ourLeavableClasses.GetOrAdd(ObjectClass, static klass => CanLeave(klass)) || !Finalization.TryRegister(myPointer))
             return;
 
-        IL2CPP.il2cpp_gchandle_free(myGcHandle);
+        // The finalizer can run as soon as the handle is gone and has to find the object without one
+        var handle = myGcHandle;
         myGcHandle = 0;
+        myLifetime = Lifetime.Open;
+        IL2CPP.il2cpp_gchandle_free(handle);
     }
 
     /// <summary>
-    ///     il2cpp finalizes everything an unreachable object references along with it. A class with reference fields
-    ///     could lose an AnimationCurve or a GUIStyle that way while only managed code still uses the object, so those
-    ///     keep the strong handle. The engine holds a component until it is destroyed
+    ///     Leave the objects to the game whose pointer was asked for since the last call. Needs a thread il2cpp knows
+    /// </summary>
+    internal static void LeaveReclaimed()
+    {
+        while (ourReclaimed.TryDequeue(out var reclaimed))
+            reclaimed.LeaveToGame();
+    }
+
+    /// <summary>
+    ///     il2cpp finalizes everything an unreachable object references along with it. Managed code can still use an
+    ///     object after that, so a class that references anything keeps the strong handle. Other game classes can also
+    ///     copy themselves or switch off their finalizer, so only classes built directly on these three let go
     /// </summary>
     private static bool CanLeave(IntPtr klass)
     {
-        if (!IL2CPP.il2cpp_class_has_references(klass))
-            return true;
+        for (; RuntimeSpecificsStore.IsInjected(klass); klass = IL2CPP.il2cpp_class_get_parent(klass))
+        {
+            if (DeclaresReference(klass))
+                return false;
+        }
 
-        var component = IL2CPP.GetIl2CppClass("UnityEngine.CoreModule.dll", "UnityEngine", "Component");
-        return component != IntPtr.Zero && IL2CPP.il2cpp_class_is_subclass_of(klass, component, false);
+        // The only reference MonoBehaviour has is the token source of destroyCancellationToken
+        return klass == Il2CppClassPointerStore<Il2CppSystem.Object>.NativeClassPtr
+               || klass == IL2CPP.GetIl2CppClass("UnityEngine.CoreModule.dll", "UnityEngine", "MonoBehaviour")
+               || klass == IL2CPP.GetIl2CppClass("UnityEngine.CoreModule.dll", "UnityEngine", "ScriptableObject");
+    }
+
+    private static bool DeclaresReference(IntPtr klass)
+    {
+        const int fieldAttributeStatic = 0x10;
+
+        var iterator = IntPtr.Zero;
+        for (var field = IL2CPP.il2cpp_class_get_fields(klass, ref iterator); field != IntPtr.Zero; field = IL2CPP.il2cpp_class_get_fields(klass, ref iterator))
+        {
+            if ((IL2CPP.il2cpp_field_get_flags(field) & fieldAttributeStatic) != 0)
+                continue;
+
+            var type = IL2CPP.il2cpp_class_from_type(IL2CPP.il2cpp_field_get_type(field));
+            if (!IL2CPP.il2cpp_class_is_valuetype(type) || IL2CPP.il2cpp_class_has_references(type))
+                return true;
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -78,17 +117,22 @@ public partial class Il2CppObjectBase
             if (myGcHandle != 0)
                 return false;
 
-            if (myLifetime == Lifetime.Open && Finalization.TryRegister(pointer))
+            if (myLifetime == Lifetime.Open)
             {
                 myLifetime = Lifetime.Unclaimed;
+            }
+            else
+            {
+                myGcHandle = IL2CPP.il2cpp_gchandle_new(pointer, false);
+                ReplaceManagedHandle(GCHandleType.Weak);
+                myLifetime = Lifetime.Kept;
                 return true;
             }
-
-            myGcHandle = IL2CPP.il2cpp_gchandle_new(pointer, false);
-            ReplaceManagedHandle(GCHandleType.Weak);
-            myLifetime = Lifetime.Kept;
-            return true;
         }
+
+        // Runs game code, so it must not hold the lock
+        Finalization.TryRegister(pointer);
+        return true;
     }
 
     private IntPtr ReopenPointer()
@@ -98,15 +142,19 @@ public partial class Il2CppObjectBase
             if (myLifetime == Lifetime.None)
                 throw new ObjectCollectedException("Object was garbage collected in IL2CPP domain");
 
-            var pointer = myPointer;
             if (myLifetime == Lifetime.Kept)
             {
+                // il2cpp may not know this thread, so nothing here can call into the game
                 ReplaceManagedHandle(GCHandleType.Normal);
-                LeaveToGame();
+                myLifetime = Lifetime.Reclaimed;
+                ourReclaimed.Enqueue(this);
+            }
+            else if (myLifetime == Lifetime.Unclaimed)
+            {
+                myLifetime = Lifetime.Open;
             }
 
-            myLifetime = Lifetime.Open;
-            return pointer;
+            return myPointer;
         }
     }
 
@@ -124,7 +172,7 @@ public partial class Il2CppObjectBase
             return;
 
         // Another finalizer asked for the pointer first, so the game holds this object again
-        if (myGcHandle == 0)
+        if (myGcHandle == 0 || myLifetime == Lifetime.Reclaimed)
         {
             GC.ReRegisterForFinalize(this);
             return;

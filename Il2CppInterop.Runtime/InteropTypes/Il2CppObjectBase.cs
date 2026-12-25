@@ -45,7 +45,7 @@ public partial class Il2CppObjectBase : IIl2CppObjectBase
     {
         get
         {
-            if (myLifetime != Lifetime.Open)
+            if (myLifetime < Lifetime.Open)
                 return ReopenPointer();
             return myPointer;
         }

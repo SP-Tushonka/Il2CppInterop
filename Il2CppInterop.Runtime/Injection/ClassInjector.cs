@@ -1642,6 +1642,9 @@ public static unsafe partial class ClassInjector
             return;
         }
 
+        // Another finalizer can still call into this object, a freed handle would hand it whatever took its place
+        ClassInjectorBase.GetInjectedData(ptr)->managedGcHandle = IntPtr.Zero;
+
         try
         {
             GCHandle.FromIntPtr(gcHandle).Free();

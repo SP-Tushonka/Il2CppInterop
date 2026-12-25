@@ -32,11 +32,11 @@ public static class DelegateSupport
     private static readonly ConcurrentDictionary<(MethodInfo Managed, MethodSignature Native), Delegate> NativeToManagedTrampolines = new();
 
     // One il2cpp delegate per managed delegate and target type, so removing from an il2cpp event finds what was added
-    private static readonly ConditionalWeakTable<Delegate, ConcurrentDictionary<Type, Il2CppObjectBase>> ConvertedDelegates = new();
+    private static readonly ConditionalWeakTable<Delegate, ConcurrentDictionary<Type, Conversion>> ConvertedDelegates = new();
 
     // Two single delegates over the same target and method are equal in C#, `x -= new Action(Handler)` relies on that
-    private static readonly ConditionalWeakTable<object, ConcurrentDictionary<(MethodInfo, Type), Il2CppObjectBase>> ConvertedByTarget = new();
-    private static readonly ConcurrentDictionary<(MethodInfo, Type), Il2CppObjectBase> ConvertedStatic = new();
+    private static readonly ConditionalWeakTable<object, ConcurrentDictionary<(MethodInfo, Type), Conversion>> ConvertedByTarget = new();
+    private static readonly ConcurrentDictionary<(MethodInfo, Type), Conversion> ConvertedStatic = new();
 
     // Equal hashes do not make equal signatures, so the hash alone cannot name the type
     private static int ourDelegateTypeCount;
@@ -181,9 +181,7 @@ public static class DelegateSupport
         bodyBuilder.Emit(OpCodes.Ldarg, (short)(argumentOffset - 1));
         bodyBuilder.Emit(OpCodes.Call,
             typeof(ClassInjectorBase).GetMethod(nameof(ClassInjectorBase.GetMonoObjectFromIl2CppPointer))!);
-        bodyBuilder.Emit(OpCodes.Castclass, typeof(Il2CppToMonoDelegateReference));
-        bodyBuilder.Emit(OpCodes.Ldfld,
-            typeof(Il2CppToMonoDelegateReference).GetField(nameof(Il2CppToMonoDelegateReference.ReferencedDelegate)));
+        bodyBuilder.Emit(OpCodes.Castclass, managedMethod.DeclaringType!);
 
         for (var i = 0; i < managedParameters.Length; i++)
         {
@@ -327,22 +325,60 @@ public static class DelegateSupport
             var key = (@delegate.Method, typeof(TIl2Cpp));
             var byMethod = @delegate.Target == null
                 ? ConvertedStatic
-                : ConvertedByTarget.GetValue(@delegate.Target, static _ => new ConcurrentDictionary<(MethodInfo, Type), Il2CppObjectBase>());
-            return (TIl2Cpp)byMethod.GetOrAdd(key, static (_, source) => ConvertDelegateUncached<TIl2Cpp>(source), @delegate);
+                : ConvertedByTarget.GetValue(@delegate.Target, static _ => new ConcurrentDictionary<(MethodInfo, Type), Conversion>());
+            return byMethod.GetOrAdd(key, static _ => new Conversion()).GetOrCreate(@delegate, ConvertDelegateUncached<TIl2Cpp>);
         }
 
-        var converted = ConvertedDelegates.GetValue(@delegate, static _ => new ConcurrentDictionary<Type, Il2CppObjectBase>());
-        if (converted.TryGetValue(typeof(TIl2Cpp), out var existing))
-            return (TIl2Cpp)existing;
+        var converted = ConvertedDelegates.GetValue(@delegate, static _ => new ConcurrentDictionary<Type, Conversion>());
+        return converted.GetOrAdd(typeof(TIl2Cpp), static _ => new Conversion()).GetOrCreate(@delegate, CombineConverted<TIl2Cpp>);
+    }
 
-        // Converted one by one, so il2cpp can remove a single handler out of several that were added together
+    /// <summary>
+    ///     Convert the handlers one by one, so il2cpp can remove a single handler out of several that were added together
+    /// </summary>
+    private static TIl2Cpp CombineConverted<TIl2Cpp>(Delegate @delegate) where TIl2Cpp : Il2CppObjectBase
+    {
         Il2CppSystem.Delegate? combined = null;
         foreach (var single in @delegate.GetInvocationList())
             combined = Il2CppSystem.Delegate.Combine(combined, ConvertDelegate<TIl2Cpp>(single)!.Cast<Il2CppSystem.Delegate>());
 
-        var result = combined!.Cast<TIl2Cpp>();
-        converted[typeof(TIl2Cpp)] = result;
-        return result;
+        return combined!.Cast<TIl2Cpp>();
+    }
+
+    /// <summary>
+    ///     The il2cpp delegate of one managed delegate, known for as long as the game or a wrapper holds it. It keeps
+    ///     the handler's target alive and the target keeps this entry, so a strong reference here would leak all three
+    /// </summary>
+    private sealed class Conversion
+    {
+        private nint myWeakHandle;
+
+        public TIl2Cpp GetOrCreate<TIl2Cpp>(Delegate source, Func<Delegate, TIl2Cpp> convert) where TIl2Cpp : Il2CppObjectBase
+        {
+            // Two il2cpp delegates of one handler would not be equal, so only one thread converts it
+            lock (this)
+            {
+                if (myWeakHandle != 0)
+                {
+                    var existing = IL2CPP.il2cpp_gchandle_get_target(myWeakHandle);
+                    if (existing != IntPtr.Zero)
+                        return Il2CppObjectPool.Get<TIl2Cpp>(existing);
+
+                    IL2CPP.il2cpp_gchandle_free(myWeakHandle);
+                    myWeakHandle = 0;
+                }
+
+                var converted = convert(source);
+                myWeakHandle = IL2CPP.il2cpp_gchandle_new_weakref(converted.Pointer, false);
+                return converted;
+            }
+        }
+
+        ~Conversion()
+        {
+            if (myWeakHandle != 0)
+                IL2CPP.il2cpp_gchandle_free(myWeakHandle);
+        }
     }
 
     // What a conversion needs that depends only on the managed and il2cpp delegate types
@@ -462,7 +498,10 @@ public static class DelegateSupport
         if (native != IntPtr.Zero)
             return new Il2CppSystem.Delegate(native).Cast<TIl2Cpp>();
 
-        var delegateReference = new Il2CppToMonoDelegateReference(@delegate);
+        // Only the il2cpp object holds the managed delegate. This wrapper roots that object, so the delegate must not
+        // reference the wrapper or neither side could ever be collected
+        var delegateReference = new Il2CppToMonoDelegateReference(ClassInjector.DerivedConstructorPointer<Il2CppToMonoDelegateReference>());
+        ClassInjector.AssignGcHandle(delegateReference.Pointer, GCHandle.Alloc(@delegate));
 
         Il2CppSystem.Delegate converted;
         if (UnityVersionHandler.MustUseDelegateConstructor)
@@ -479,9 +518,10 @@ public static class DelegateSupport
         {
             // U2021.2.0+ hack in case the constructor did the wrong thing anyway
             converted.invoke_impl = converted.method_ptr;
-            converted.method_code = converted.m_target.Pointer;
+            converted.method_code = delegateReference.Pointer;
         }
 
+        GC.KeepAlive(delegateReference);
         return converted.Cast<TIl2Cpp>();
     }
 
@@ -642,21 +682,12 @@ public static class DelegateSupport
         }
     }
 
-    // The native MethodInfo belongs to the conversion plan and is shared, so the reference no longer frees one
+    // The il2cpp target of a converted delegate. Its handle holds the managed delegate itself, not a wrapper, and is
+    // freed when il2cpp collects the target. The native MethodInfo belongs to the conversion plan and is shared
     private class Il2CppToMonoDelegateReference : Object
     {
-        public Delegate ReferencedDelegate;
-
         public Il2CppToMonoDelegateReference(IntPtr obj0) : base(obj0)
         {
-        }
-
-        public Il2CppToMonoDelegateReference(Delegate referencedDelegate) : base(
-            ClassInjector.DerivedConstructorPointer<Il2CppToMonoDelegateReference>())
-        {
-            ClassInjector.DerivedConstructorBody(this);
-
-            ReferencedDelegate = referencedDelegate;
         }
     }
 }

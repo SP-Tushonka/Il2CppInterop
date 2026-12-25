@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.CompilerServices;
 using Il2CppInterop.Runtime.Injection;
 using Il2CppInterop.Runtime.InteropTypes;
 
@@ -10,6 +11,9 @@ namespace Il2CppInterop.Runtime;
 /// </summary>
 public static class ManagedArguments
 {
+    // StopCoroutine finds the coroutine by the il2cpp object StartCoroutine got
+    private static readonly ConditionalWeakTable<System.Collections.IEnumerator, ManagedEnumerator> ourEnumerators = new();
+
     /// <summary>
     ///     Get the il2cpp type for a managed one. An injectable class is registered on first use
     /// </summary>
@@ -18,12 +22,16 @@ public static class ManagedArguments
     public static Il2CppSystem.Type? ToIl2CppType(Type? type) => type == null ? null : Il2CppType.From(type);
 
     /// <summary>
-    ///     Wrap a managed enumerator, such as a coroutine iterator, as an il2cpp IEnumerator object
+    ///     Wrap a managed enumerator, such as a coroutine iterator, as an il2cpp IEnumerator object. The same enumerator
+    ///     always gets the same object
     /// </summary>
     /// <param name="enumerator">Managed enumerator</param>
     /// <returns>Pointer to the il2cpp object, zero for null</returns>
     public static IntPtr ToIl2CppEnumerator(System.Collections.IEnumerator? enumerator) =>
-        enumerator == null ? IntPtr.Zero : new ManagedEnumerator(enumerator).Pointer;
+        enumerator == null ? IntPtr.Zero : Wrap(enumerator).Pointer;
+
+    private static ManagedEnumerator Wrap(System.Collections.IEnumerator enumerator) =>
+        ourEnumerators.GetValue(enumerator, static e => new ManagedEnumerator(e));
 
     /// <summary>
     ///     Convert a value a managed enumerator yields into an il2cpp object
@@ -42,7 +50,7 @@ public static class ManagedArguments
             case Il2CppObjectBase wrapper:
                 return new Il2CppSystem.Object(wrapper.Pointer);
             case System.Collections.IEnumerator nested:
-                return new ManagedEnumerator(nested);
+                return Wrap(nested);
             case string text:
                 return new Il2CppSystem.Object(IL2CPP.ManagedStringToIl2Cpp(text));
         }

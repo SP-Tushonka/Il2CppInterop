@@ -87,8 +87,11 @@ public static unsafe partial class ClassInjector
     public static void ProcessNewObject(Il2CppObjectBase obj)
     {
         var pointer = obj.Pointer;
-        var handle = GCHandle.Alloc(obj, GCHandleType.Normal);
-        AssignGcHandle(pointer, handle);
+        // The constructors of a base and a derived class can both get here, a second handle would never be freed
+        var existing = ClassInjectorBase.GetGcHandlePtrFromIl2CppObject(pointer);
+        if (existing == IntPtr.Zero || !ReferenceEquals(GCHandle.FromIntPtr(existing).Target, obj))
+            AssignGcHandle(pointer, GCHandle.Alloc(obj, GCHandleType.Normal));
+        obj.LeaveToGame();
     }
 
     public static IntPtr DerivedConstructorPointer<T>()
@@ -110,8 +113,7 @@ public static unsafe partial class ClassInjector
             return;
         foreach (var (field, constructor) in ourDerivedFields.GetOrAdd(objectBase.GetType(), static type => FindDerivedFields(type)))
             field.SetValue(objectBase, constructor.Invoke([objectBase, InjectedFieldName(field)]));
-        var ownGcHandle = GCHandle.Alloc(objectBase, GCHandleType.Normal);
-        AssignGcHandle(objectBase.Pointer, ownGcHandle);
+        ProcessNewObject(objectBase);
     }
 
     private static (FieldInfo Field, ConstructorInfo Constructor)[] FindDerivedFields(Type type)
@@ -1642,12 +1644,15 @@ public static unsafe partial class ClassInjector
             return;
         }
 
-        // Another finalizer can still call into this object, a freed handle would hand it whatever took its place
-        ClassInjectorBase.GetInjectedData(ptr)->managedGcHandle = IntPtr.Zero;
-
         try
         {
-            GCHandle.FromIntPtr(gcHandle).Free();
+            var handle = GCHandle.FromIntPtr(gcHandle);
+            if (handle.Target is Il2CppObjectBase managed && managed.TryOutliveGame(ptr))
+                return;
+
+            // Another finalizer can still call into this object, a freed handle would hand it whatever took its place
+            ClassInjectorBase.GetInjectedData(ptr)->managedGcHandle = IntPtr.Zero;
+            handle.Free();
         }
         catch (Exception exception)
         {

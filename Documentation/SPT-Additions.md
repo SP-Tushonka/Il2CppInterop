@@ -41,8 +41,9 @@ switch (action)
 }
 ```
 
-Objects of generic instantiations, arrays and classes without a generated wrapper come back as `T`, so `TryCast`
-stays the way to reach those.
+Generic instantiations work the same way, a `List<Item>` in a field typed `Il2CppSystem.Object` is a `List<Item>`.
+Arrays, objects of a class without a generated wrapper and generics with such a class as an argument come back as
+`T`, so `TryCast` stays the way to reach those.
 
 ## Equality, hashing and ToString
 

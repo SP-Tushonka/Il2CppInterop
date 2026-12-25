@@ -4,11 +4,12 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using Il2CppInterop.Runtime.InteropTypes;
+using Il2CppInterop.Runtime.InteropTypes.Arrays;
 
 namespace Il2CppInterop.Runtime.Runtime;
 
 // Finds the generated wrapper of an il2cpp class by name, so the pool can hand out the most derived wrapper instead
-// of one of the static type. Generic instantiations and arrays stay with the static type.
+// of one of the static type. Arrays stay with the static type, their wrappers do not derive from Il2CppSystem.Object.
 internal static class Il2CppWrapperTypes
 {
     private static readonly ConcurrentDictionary<IntPtr, Type?> ourTypes = new();
@@ -18,7 +19,7 @@ internal static class Il2CppWrapperTypes
     // Object backed wrappers only, the pool creates instances of these
     public static Type? Resolve(IntPtr klass)
     {
-        return ourTypes.GetOrAdd(klass, static k => FindWrapper(k, true));
+        return ourTypes.GetOrAdd(klass, static k => IL2CPP.il2cpp_class_is_inflated(k) ? FindInstantiation(k) : FindWrapper(k, true));
     }
 
     // Any wrapper, blittable structs and enums included, for mapping a type rather than creating an object
@@ -32,11 +33,92 @@ internal static class Il2CppWrapperTypes
         return ourInitializers.GetOrAdd(type, static t => MakeInitializer(t))(pointer);
     }
 
-    private static Type? FindWrapper(IntPtr klass, bool objectBackedOnly)
+    private static Type? FindInstantiation(IntPtr klass)
     {
         try
         {
-            if (IL2CPP.il2cpp_class_is_inflated(klass) || IL2CPP.il2cpp_class_get_rank(klass) != 0)
+            var type = MakeInstantiation(klass);
+            if (type == null || type.IsValueType || !typeof(Il2CppObjectBase).IsAssignableFrom(type))
+                return null;
+
+            // Reading the pointer runs the wrapper's class constructor. One that fails, or that stands for another
+            // class, has to be found here, where the static type can still take its place
+            var pointer = typeof(Il2CppClassPointerStore<>).MakeGenericType(type)
+                .GetField(nameof(Il2CppClassPointerStore<int>.NativeClassPtr))!.GetValue(null)!;
+            return (IntPtr)pointer == klass ? type : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static unsafe Type? MakeInstantiation(IntPtr klass)
+    {
+        var il2CppType = UnityVersionHandler.Wrap((Il2CppTypeStruct*)IL2CPP.il2cpp_class_get_type(klass));
+        if (il2CppType.Type != Il2CppTypeEnum.IL2CPP_TYPE_GENERICINST)
+            return null;
+
+        var definition = FindWrapper(klass, false, true);
+        var instance = ((Il2CppGenericClass*)il2CppType.Data)->context.class_inst;
+        if (definition == null || definition.GetGenericArguments().Length != instance->type_argc)
+            return null;
+
+        var arguments = new Type[instance->type_argc];
+        for (var i = 0; i < arguments.Length; i++)
+        {
+            var argument = FindArgument((IntPtr)instance->type_argv[i]);
+            if (argument == null)
+                return null;
+            arguments[i] = argument;
+        }
+
+        return definition.MakeGenericType(arguments);
+    }
+
+    // Mirrors the generator's RewriteTypeRef, primitives and strings are the .NET ones in a generic argument
+    private static Type? FindArgument(IntPtr il2CppType)
+    {
+        switch ((Il2CppTypeEnum)IL2CPP.il2cpp_type_get_type(il2CppType))
+        {
+            case Il2CppTypeEnum.IL2CPP_TYPE_BOOLEAN: return typeof(bool);
+            case Il2CppTypeEnum.IL2CPP_TYPE_CHAR: return typeof(char);
+            case Il2CppTypeEnum.IL2CPP_TYPE_I1: return typeof(sbyte);
+            case Il2CppTypeEnum.IL2CPP_TYPE_U1: return typeof(byte);
+            case Il2CppTypeEnum.IL2CPP_TYPE_I2: return typeof(short);
+            case Il2CppTypeEnum.IL2CPP_TYPE_U2: return typeof(ushort);
+            case Il2CppTypeEnum.IL2CPP_TYPE_I4: return typeof(int);
+            case Il2CppTypeEnum.IL2CPP_TYPE_U4: return typeof(uint);
+            case Il2CppTypeEnum.IL2CPP_TYPE_I8: return typeof(long);
+            case Il2CppTypeEnum.IL2CPP_TYPE_U8: return typeof(ulong);
+            case Il2CppTypeEnum.IL2CPP_TYPE_R4: return typeof(float);
+            case Il2CppTypeEnum.IL2CPP_TYPE_R8: return typeof(double);
+            case Il2CppTypeEnum.IL2CPP_TYPE_I: return typeof(IntPtr);
+            case Il2CppTypeEnum.IL2CPP_TYPE_U: return typeof(UIntPtr);
+            case Il2CppTypeEnum.IL2CPP_TYPE_STRING: return typeof(string);
+        }
+
+        var klass = IL2CPP.il2cpp_class_from_type(il2CppType);
+        var rank = IL2CPP.il2cpp_class_get_rank(klass);
+        if (rank == 0)
+            return IL2CPP.il2cpp_class_is_inflated(klass) ? MakeInstantiation(klass) : ResolveAny(klass);
+        if (rank != 1)
+            return null;
+
+        var element = FindArgument(IL2CPP.il2cpp_class_get_type(IL2CPP.il2cpp_class_get_element_class(klass)));
+        if (element == null)
+            return null;
+        if (element == typeof(string))
+            return typeof(Il2CppStringArray);
+        return (element.IsValueType ? typeof(Il2CppStructArray<>) : typeof(Il2CppReferenceArray<>)).MakeGenericType(element);
+    }
+
+    // An instantiation has the name of its generic definition, which is what comes back for it when asked for
+    private static Type? FindWrapper(IntPtr klass, bool objectBackedOnly, bool isInstantiation = false)
+    {
+        try
+        {
+            if (IL2CPP.il2cpp_class_is_inflated(klass) != isInstantiation || IL2CPP.il2cpp_class_get_rank(klass) != 0)
                 return null;
 
             var imageName = IL2CPP.il2cpp_image_get_name_(IL2CPP.il2cpp_class_get_image(klass));
@@ -72,7 +154,7 @@ internal static class Il2CppWrapperTypes
                 foreach (var typeName in typeNames)
                 {
                     var type = assembly.GetType(typeName);
-                    if (type == null || type.IsGenericTypeDefinition)
+                    if (type == null || type.IsGenericTypeDefinition != isInstantiation)
                         continue;
                     if (!objectBackedOnly || (!type.IsValueType && typeof(Il2CppObjectBase).IsAssignableFrom(type)))
                         return type;

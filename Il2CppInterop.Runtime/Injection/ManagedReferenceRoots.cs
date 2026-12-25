@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Runtime;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Il2CppInterop.Common;
@@ -13,24 +14,37 @@ namespace Il2CppInterop.Runtime.Injection;
 /// <summary>
 ///     Makes Resources.UnloadUnusedAssets keep what managed code still references. The engine only counts objects
 ///     reachable from il2cpp statics and scripts, so an asset held by a mod's static or an injected component's field
-///     was unloaded. Live wrappers are gathered before the engine stops the il2cpp world and handed to it as one more root
+///     was unloaded. Live wrappers are gathered before the engine stops the il2cpp world and handed to it as one more root.
+///     <br />
+///     The stop suspends every attached thread where it stands. One that is collecting garbage, or that waits for the memory
+///     lock the engine takes for the stop, would keep the engine waiting forever
 /// </summary>
 internal static unsafe class ManagedReferenceRoots
 {
+    private const string AllocateExport = "il2cpp_unity_liveness_allocate_struct";
     private const string StopWorldExport = "il2cpp_stop_gc_world";
+    private const string StartWorldExport = "il2cpp_start_gc_world";
     private const string FromStaticsExport = "il2cpp_unity_liveness_calculation_from_statics";
     private const string FromRootExport = "il2cpp_unity_liveness_calculation_from_root";
+    private const long NoCollectionBudget = 64 << 20;
     private const uint MemCommitReserve = 0x3000;
     private const uint PageExecuteReadWrite = 0x40;
 
     private static readonly List<IntPtr> s_Live = [];
+    private static IntPtr s_OriginalAllocate;
     private static IntPtr s_OriginalStopWorld;
+    private static IntPtr s_OriginalStartWorld;
+    private static bool s_Gathered;
+    private static bool s_HoldsCollections;
+
+    // Il2cpp array with one element, which keeps the root alive until the world is stopped
+    private static IntPtr s_Holder;
 
     // Native stub data, read by the stub while the world is stopped
     private static IntPtr* s_RootSlot;
 
     /// <summary>
-    ///     Redirect the engine's stop world and statics liveness imports
+    ///     Redirect the engine's liveness and world imports
     /// </summary>
     internal static void Install()
     {
@@ -46,6 +60,16 @@ internal static unsafe class ManagedReferenceRoots
 
             var stub = BuildFromStaticsStub(fromStatics, fromRoot);
             s_OriginalStopWorld = stopWorld;
+            if (EngineImports.TryFindSlot(AllocateExport, out var allocateSlot, out var allocate)
+                && EngineImports.TryFindSlot(StartWorldExport, out var startSlot, out var startWorld))
+            {
+                s_OriginalAllocate = allocate;
+                s_OriginalStartWorld = startWorld;
+                EngineImports.Swap(StartWorldExport, startSlot, startWorld, (IntPtr)(delegate* unmanaged<void>)&StartWorld);
+                EngineImports.Swap(AllocateExport, allocateSlot, allocate,
+                    (IntPtr)(delegate* unmanaged<IntPtr, int, IntPtr, IntPtr, IntPtr, IntPtr>)&Allocate);
+            }
+
             EngineImports.Swap(FromStaticsExport, staticsSlot, fromStatics, stub);
             EngineImports.Swap(StopWorldExport, stopSlot, stopWorld, (IntPtr)(delegate* unmanaged<void>)&StopWorld);
         }
@@ -55,27 +79,36 @@ internal static unsafe class ManagedReferenceRoots
         }
     }
 
-    /// <summary>
-    ///     Gather the live wrappers into an il2cpp array, then stop the world as asked
-    /// </summary>
+    // First step of an unload, called again for each of the engine's helper threads. No engine lock is held yet
+    [UnmanagedCallersOnly]
+    private static IntPtr Allocate(IntPtr filter, int maxObjectCount, IntPtr callback, IntPtr userData, IntPtr reallocate)
+    {
+        Gather();
+        return ((delegate* unmanaged<IntPtr, int, IntPtr, IntPtr, IntPtr, IntPtr>)s_OriginalAllocate)(filter, maxObjectCount, callback, userData, reallocate);
+    }
+
     [UnmanagedCallersOnly]
     private static void StopWorld()
     {
-        var root = IntPtr.Zero;
-        try
-        {
-            root = PrepareRoot();
-        }
-        catch (Exception exception)
-        {
-            Logger.Instance.LogError("Could not gather managed references for asset unloading: {Exception}", exception);
-        }
+        Gather();
+        var root = TakeRoot();
 
         ((delegate* unmanaged<void>)s_OriginalStopWorld)();
 
         // il2cpp finds the array on this stack until the world stands still, and cannot collect it after that. A handle
         // would hold every object in it until the next unload
         KeepOnStack(root);
+
+        if (s_OriginalStartWorld == IntPtr.Zero)
+            s_Gathered = false;
+    }
+
+    [UnmanagedCallersOnly]
+    private static void StartWorld()
+    {
+        ((delegate* unmanaged<void>)s_OriginalStartWorld)();
+        s_Gathered = false;
+        AllowCollections();
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -83,7 +116,26 @@ internal static unsafe class ManagedReferenceRoots
     {
     }
 
-    private static IntPtr PrepareRoot()
+    private static void Gather()
+    {
+        if (s_Gathered)
+            return;
+
+        s_Gathered = true;
+        try
+        {
+            GatherRoot();
+        }
+        catch (Exception exception)
+        {
+            Logger.Instance.LogError("Could not gather managed references for asset unloading: {Exception}", exception);
+        }
+
+        if (s_OriginalStartWorld != IntPtr.Zero)
+            HoldCollections();
+    }
+
+    private static void GatherRoot()
     {
         var started = Stopwatch.GetTimestamp();
 
@@ -95,17 +147,75 @@ internal static unsafe class ManagedReferenceRoots
         Il2CppObjectPool.CollectLive(s_Live);
         var count = s_Live.Count;
         if (count == 0)
-            return IntPtr.Zero;
+            return;
 
-        var array = IL2CPP.il2cpp_array_new(Il2CppClassPointerStore<Il2CppSystem.Object>.NativeClassPtr, (ulong)count);
-        var elements = (IntPtr*)(array + 4 * IntPtr.Size);
+        var array = NewArray(count);
         for (var i = 0; i < count; i++)
-            IL2CPP.WriteReference(array, (IntPtr)(elements + i), s_Live[i]);
+            IL2CPP.WriteReference(array, Element(array, i), s_Live[i]);
 
+        if (s_Holder == IntPtr.Zero)
+        {
+            var holder = NewArray(1);
+            IL2CPP.il2cpp_gchandle_new(holder, false);
+            s_Holder = holder;
+        }
+
+        IL2CPP.WriteReference(s_Holder, Element(s_Holder, 0), array);
         *s_RootSlot = array;
         Logger.Instance.LogDebug("Asset unloading keeps {Count} objects managed code references, gathered in {Milliseconds:F1} ms",
             count, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
-        return array;
+    }
+
+    private static IntPtr TakeRoot()
+    {
+        if (s_Holder == IntPtr.Zero)
+            return IntPtr.Zero;
+
+        var slot = Element(s_Holder, 0);
+        var root = *(IntPtr*)slot;
+        IL2CPP.WriteReference(s_Holder, slot, IntPtr.Zero);
+        return root;
+    }
+
+    private static IntPtr NewArray(int length)
+    {
+        return IL2CPP.il2cpp_array_new(Il2CppClassPointerStore<Il2CppSystem.Object>.NativeClassPtr, (ulong)length);
+    }
+
+    private static IntPtr Element(IntPtr array, int index)
+    {
+        return array + (4 + index) * IntPtr.Size;
+    }
+
+    private static void HoldCollections()
+    {
+        try
+        {
+            // A mod can already be in a region of its own, which it ends itself
+            if (GCSettings.LatencyMode != GCLatencyMode.NoGCRegion)
+                s_HoldsCollections = GC.TryStartNoGCRegion(NoCollectionBudget, true);
+        }
+        catch (Exception exception)
+        {
+            Logger.Instance.LogDebug("Garbage collections can run while assets are unloaded: {Message}", exception.Message);
+        }
+    }
+
+    private static void AllowCollections()
+    {
+        if (!s_HoldsCollections)
+            return;
+
+        s_HoldsCollections = false;
+        try
+        {
+            if (GCSettings.LatencyMode == GCLatencyMode.NoGCRegion)
+                GC.EndNoGCRegion();
+        }
+        catch (InvalidOperationException)
+        {
+            // Allocations went over the budget and ended the region
+        }
     }
 
     /// <summary>

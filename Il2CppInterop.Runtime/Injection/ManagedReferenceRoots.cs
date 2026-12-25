@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Il2CppInterop.Common;
 using Il2CppInterop.Runtime.Runtime;
@@ -23,7 +24,6 @@ internal static unsafe class ManagedReferenceRoots
 
     private static readonly List<IntPtr> s_Live = [];
     private static IntPtr s_OriginalStopWorld;
-    private static nint s_RootHandle;
 
     // Native stub data, read by the stub while the world is stopped
     private static IntPtr* s_RootSlot;
@@ -55,14 +55,15 @@ internal static unsafe class ManagedReferenceRoots
     }
 
     /// <summary>
-    ///     Gather the live wrappers into a rooted il2cpp array, then stop the world as asked
+    ///     Gather the live wrappers into an il2cpp array, then stop the world as asked
     /// </summary>
     [UnmanagedCallersOnly]
     private static void StopWorld()
     {
+        var root = IntPtr.Zero;
         try
         {
-            PrepareRoot();
+            root = PrepareRoot();
         }
         catch (Exception exception)
         {
@@ -70,16 +71,19 @@ internal static unsafe class ManagedReferenceRoots
         }
 
         ((delegate* unmanaged<void>)s_OriginalStopWorld)();
+
+        // il2cpp finds the array on this stack until the world stands still, and cannot collect it after that. A handle
+        // would hold every object in it until the next unload
+        KeepOnStack(root);
     }
 
-    private static void PrepareRoot()
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void KeepOnStack(IntPtr root)
     {
-        if (s_RootHandle != 0)
-        {
-            IL2CPP.il2cpp_gchandle_free(s_RootHandle);
-            s_RootHandle = 0;
-        }
+    }
 
+    private static IntPtr PrepareRoot()
+    {
         var started = Stopwatch.GetTimestamp();
 
         // Wrappers nothing references any more drop their handles, like the full collection Mono runs here
@@ -89,17 +93,17 @@ internal static unsafe class ManagedReferenceRoots
         Il2CppObjectPool.CollectLive(s_Live);
         var count = s_Live.Count;
         if (count == 0)
-            return;
+            return IntPtr.Zero;
 
         var array = IL2CPP.il2cpp_array_new(Il2CppClassPointerStore<Il2CppSystem.Object>.NativeClassPtr, (ulong)count);
         var elements = (IntPtr*)(array + 4 * IntPtr.Size);
         for (var i = 0; i < count; i++)
             IL2CPP.WriteReference(array, (IntPtr)(elements + i), s_Live[i]);
 
-        s_RootHandle = IL2CPP.il2cpp_gchandle_new(array, false);
         *s_RootSlot = array;
         Logger.Instance.LogDebug("Asset unloading keeps {Count} objects managed code references, gathered in {Milliseconds:F1} ms",
             count, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+        return array;
     }
 
     /// <summary>

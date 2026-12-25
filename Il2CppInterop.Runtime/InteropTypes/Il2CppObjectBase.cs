@@ -17,7 +17,8 @@ public partial class Il2CppObjectBase : IIl2CppObjectBase
 
     private nint myGcHandle;
 
-    // The handle is strong and il2cpp's GC never moves objects, so the pointer and class are fixed for the wrapper's life
+    // The handle is strong and il2cpp's GC never moves objects, so the pointer and class are fixed for the wrapper's life.
+    // An injected object has no handle most of the time, see Lifetime for what keeps it alive then
     private IntPtr myPointer;
     private IntPtr myClass;
 
@@ -44,8 +45,8 @@ public partial class Il2CppObjectBase : IIl2CppObjectBase
     {
         get
         {
-            if (myPointer == IntPtr.Zero)
-                throw new ObjectCollectedException("Object was garbage collected in IL2CPP domain");
+            if (myLifetime != Lifetime.Open)
+                return ReopenPointer();
             return myPointer;
         }
     }
@@ -54,6 +55,7 @@ public partial class Il2CppObjectBase : IIl2CppObjectBase
     {
         get
         {
+            if (myGcHandle == 0) return myLifetime == Lifetime.None;
             var handleTarget = IL2CPP.il2cpp_gchandle_get_target(myGcHandle);
             if (handleTarget == IntPtr.Zero) return true;
             return false;
@@ -71,6 +73,7 @@ public partial class Il2CppObjectBase : IIl2CppObjectBase
 
         myGcHandle = IL2CPP.il2cpp_gchandle_new(objHdl, false);
         myPointer = objHdl;
+        myLifetime = Lifetime.Open;
         Il2CppObjectPool.Register(this, objHdl);
     }
 
@@ -242,13 +245,5 @@ public partial class Il2CppObjectBase : IIl2CppObjectBase
 
         // The pool also hands back an injected object's managed instance, and a fresh wrapper per cast cost a GC handle and a finalizer
         return Il2CppObjectPool.Get<T>(Pointer);
-    }
-
-    ~Il2CppObjectBase()
-    {
-        IL2CPP.il2cpp_gchandle_free(myGcHandle);
-
-        if (poolEntry == null) return;
-        Il2CppObjectPool.Remove(myPointer, poolEntry);
     }
 }

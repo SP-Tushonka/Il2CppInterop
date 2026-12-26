@@ -22,6 +22,8 @@ public partial class Il2CppObjectBase : IIl2CppObjectBase
     private IntPtr myPointer;
     private IntPtr myClass;
 
+    // Keep the JIT from compiling the shared constructor body into every wrapper initializer.
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public Il2CppObjectBase(IntPtr pointer)
     {
         // No object lives in the first 64 KB. A value there is an int that bound this constructor instead of a numeric one

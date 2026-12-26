@@ -27,6 +27,10 @@ public static class Il2CppInteropUtils
 
             if (fieldInfo.FieldType != typeof(IntPtr)) continue;
 
+            // Explicit interface implementations load the interface's method to dispatch on it, their own method is in the NativeMethodInfoPtr_ field of the same name
+            if (prefix == "NativeMethodInfoPtr_" && fieldInfo.Name.StartsWith("NativeInterfaceMethodInfoPtr_"))
+                return fieldInfo.DeclaringType!.GetField(prefix + fieldInfo.Name.Substring("NativeInterfaceMethodInfoPtr_".Length), BindingFlags.Static | BindingFlags.NonPublic);
+
             if (fieldInfo.Name.StartsWith(prefix)) return fieldInfo;
 
             // Resolve generic method info pointer fields

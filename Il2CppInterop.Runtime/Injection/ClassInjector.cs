@@ -1722,14 +1722,15 @@ public static unsafe partial class ClassInjector
             body.Emit(OpCodes.Ldc_I4, i * IntPtr.Size);
             body.Emit(OpCodes.Add_Ovf_Un);
             var nativeType = parameterInfo.ParameterType.NativeType();
+            // For a ref or out parameter the entry already is the address the method expects
             body.Emit(OpCodes.Ldobj, typeof(IntPtr));
-            if (nativeType != typeof(IntPtr))
+            if (nativeType != typeof(IntPtr) && !parameterInfo.ParameterType.IsByRef)
                 body.Emit(OpCodes.Ldobj, nativeType);
         }
 
         var nativeReturnType = returnsBuffer ? typeof(IntPtr) : monoMethod.ReturnType.NativeType();
         var calliParameters = (returnsBuffer ? new[] { typeof(IntPtr), typeof(IntPtr) } : new[] { typeof(IntPtr) })
-            .Concat(monoMethod.GetParameters().Select(it => it.ParameterType.NativeType())).ToArray();
+            .Concat(monoMethod.GetParameters().Select(it => it.ParameterType.IsByRef ? typeof(IntPtr) : it.ParameterType.NativeType())).ToArray();
         body.Emit(OpCodes.Ldarg_0);
         body.EmitCalli(OpCodes.Calli, CallingConvention.Cdecl, nativeReturnType, calliParameters);
 
@@ -1842,6 +1843,15 @@ public static unsafe partial class ClassInjector
         var delegateType = DelegateSupport.GetOrCreateDelegateType(signature, monoMethod);
 
         var body = method.GetILGenerator();
+
+        // The caller reads the result even when the managed method threw
+        if (returnsBuffer)
+        {
+            body.Emit(OpCodes.Ldarg_0);
+            body.Emit(OpCodes.Ldc_I4_0);
+            body.Emit(OpCodes.Ldc_I4, TrampolineHelpers.ValueSize(monoMethod.ReturnType));
+            body.Emit(OpCodes.Initblk);
+        }
 
         body.BeginExceptionBlock();
 
@@ -1994,29 +2004,20 @@ public static unsafe partial class ClassInjector
             else
                 body.Emit(OpCodes.Stobj, directType);
         }
-        // body.Emit(OpCodes.Ret); // breaks coreclr
 
-        var exceptionLocal = body.DeclareLocal(typeof(Exception));
-        body.BeginCatchBlock(typeof(Exception));
-        body.Emit(OpCodes.Stloc, exceptionLocal);
-        body.Emit(OpCodes.Ldloc, exceptionLocal);
-        body.Emit(OpCodes.Ldstr, $"{monoMethod.DeclaringType}.{monoMethod.Name}");
-        body.Emit(OpCodes.Call, typeof(ClassInjector).GetMethod(nameof(ReportTrampolineException), BindingFlags.Static | BindingFlags.NonPublic)!);
-
-        body.EndExceptionBlock();
-
+        // An exception must not leave through the native caller, and converting the result throws when an override
+        // returns null for a struct or an object that was collected
+        LocalBuilder? nativeReturnVariable = null;
         if (managedReturnVariable != null)
         {
             if (returnsBuffer)
             {
-                // The buffer pointer is also the return value
                 body.Emit(OpCodes.Ldarg_0);
                 body.Emit(OpCodes.Ldloc, managedReturnVariable);
                 body.Emit(OpCodes.Call, typeof(IL2CPP).GetMethod(nameof(IL2CPP.Il2CppObjectBaseToPtrNotNull))!);
                 body.Emit(OpCodes.Call, typeof(IL2CPP).GetMethod(nameof(IL2CPP.il2cpp_object_unbox))!);
                 body.Emit(OpCodes.Ldc_I4, TrampolineHelpers.ValueSize(monoMethod.ReturnType));
                 body.Emit(OpCodes.Cpblk);
-                body.Emit(OpCodes.Ldarg_0);
             }
             else if (TrampolineHelpers.IsPassedByValue(monoMethod.ReturnType))
             {
@@ -2039,8 +2040,29 @@ public static unsafe partial class ClassInjector
                     body.Emit(OpCodes.Call, typeof(IL2CPP).GetMethod(nameof(IL2CPP.Il2CppObjectBaseToPtr))!);
                 }
             }
-        }
 
+            if (!returnsBuffer)
+            {
+                nativeReturnVariable = body.DeclareLocal(monoMethod.ReturnType.NativeType());
+                body.Emit(OpCodes.Stloc, nativeReturnVariable);
+            }
+        }
+        // body.Emit(OpCodes.Ret); // breaks coreclr
+
+        var exceptionLocal = body.DeclareLocal(typeof(Exception));
+        body.BeginCatchBlock(typeof(Exception));
+        body.Emit(OpCodes.Stloc, exceptionLocal);
+        body.Emit(OpCodes.Ldloc, exceptionLocal);
+        body.Emit(OpCodes.Ldstr, $"{monoMethod.DeclaringType}.{monoMethod.Name}");
+        body.Emit(OpCodes.Call, typeof(ClassInjector).GetMethod(nameof(ReportTrampolineException), BindingFlags.Static | BindingFlags.NonPublic)!);
+
+        body.EndExceptionBlock();
+
+        // The buffer pointer is also the return value
+        if (returnsBuffer)
+            body.Emit(OpCodes.Ldarg_0);
+        else if (nativeReturnVariable != null)
+            body.Emit(OpCodes.Ldloc, nativeReturnVariable);
         body.Emit(OpCodes.Ret);
 
         var @delegate = method.CreateDelegate(delegateType);

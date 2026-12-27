@@ -13,21 +13,18 @@ namespace Il2CppInterop.HarmonySupport;
 internal static unsafe class SharedBodyCheck
 {
     private static readonly Lock Lock = new();
-    private static Dictionary<IntPtr, int> _bodyCounts;
+    private static Dictionary<IntPtr, List<IntPtr>> _sharedBodies;
 
     // Null when the body belongs to one method only
     public static List<IntPtr> FindSharers(IntPtr methodPointer)
     {
         if (methodPointer == IntPtr.Zero) return null;
 
-        int count;
         lock (Lock)
         {
-            _bodyCounts ??= CountBodies();
-            _bodyCounts.TryGetValue(methodPointer, out count);
+            _sharedBodies ??= FindSharedBodies();
+            return _sharedBodies.GetValueOrDefault(methodPointer);
         }
-
-        return count <= 1 ? null : AllMethods().Where(method => BodyOf(method) == methodPointer).ToList();
     }
 
     public static void Report(MethodBase original, string patches, List<IntPtr> sharers, bool guarded)
@@ -46,18 +43,20 @@ internal static unsafe class SharedBodyCheck
             original.FullDescription(), patches, sharers.Count - 1, examples);
     }
 
-    private static Dictionary<IntPtr, int> CountBodies()
+    private static Dictionary<IntPtr, List<IntPtr>> FindSharedBodies()
     {
-        var counts = new Dictionary<IntPtr, int>();
+        var firstMethods = new Dictionary<IntPtr, IntPtr>();
+        var shared = new Dictionary<IntPtr, List<IntPtr>>();
         foreach (var method in AllMethods())
         {
-            var pointer = BodyOf(method);
-            if (pointer == IntPtr.Zero) continue;
-            counts.TryGetValue(pointer, out var count);
-            counts[pointer] = count + 1;
+            var body = BodyOf(method);
+            if (body == IntPtr.Zero || firstMethods.TryAdd(body, method)) continue;
+            if (!shared.TryGetValue(body, out var methods))
+                shared[body] = methods = [firstMethods[body]];
+            methods.Add(method);
         }
 
-        return counts;
+        return shared;
     }
 
     private static string Name(IntPtr method) =>

@@ -118,7 +118,8 @@ internal unsafe class Il2CppDetourMethodPatcher : MethodPatcher
                         Exception($"Method {Original.FullDescription()} is a field accessor, it can't be patched.");
                 }
 
-                // Generated method is probably unstripped, it can be safely handed to IL handler
+                // The IL handler patches these fine, only the game never calls them
+                PluginOnlyMethodCheck.Report(Original);
                 return;
             }
 

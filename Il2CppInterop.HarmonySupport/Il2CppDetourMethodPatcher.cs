@@ -519,7 +519,11 @@ internal unsafe class Il2CppDetourMethodPatcher : MethodPatcher
             CallingConvention = Mono.Cecil.MethodCallingConvention.C
         };
         foreach (var parameter in parameters)
-            site.Parameters.Add(new Mono.Cecil.ParameterDefinition(module.ImportReference(parameter)));
+        {
+            // The runtime throws when an unmanaged call takes a managed byref while marshalling is off
+            var type = parameter.IsByRef ? typeof(IntPtr) : parameter;
+            site.Parameters.Add(new Mono.Cecil.ParameterDefinition(module.ImportReference(type)));
+        }
         dmd.Definition.Body.Instructions.Add(Mono.Cecil.Cil.Instruction.Create(Mono.Cecil.Cil.OpCodes.Calli, site));
 
         il.Emit(OpCodes.Ret);

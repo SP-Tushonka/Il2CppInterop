@@ -261,7 +261,6 @@ public static unsafe class EnumInjector
         il2cppEnum.Initialized = true;
         il2cppEnum.InitializedAndNoError = true;
         il2cppEnum.SizeInited = true;
-        il2cppEnum.HasFinalize = true;
         il2cppEnum.IsVtableInitialized = true;
 
         il2cppEnum.Name = Marshal.StringToCoTaskMemUTF8(type.Name);

@@ -17,6 +17,11 @@ public static class RuntimeSpecificsStore
         return InjectedClasses.Contains(nativeClass);
     }
 
+    internal static IEnumerable<IntPtr> GetInjectedClasses()
+    {
+        return InjectedClasses;
+    }
+
     public static void SetClassInfo(IntPtr nativeClass, bool wasInjected)
     {
         lock (WriteLock)

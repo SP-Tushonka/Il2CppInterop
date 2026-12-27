@@ -73,6 +73,8 @@ internal unsafe class Il2CppDetourMethodPatcher : MethodPatcher
 
     private SharedBodyGuard sharedBodyGuard;
 
+    private bool hooksVTable;
+
     private readonly HashSet<MethodInfo> reportedPatches = [];
 
     /// <summary>
@@ -124,8 +126,26 @@ internal unsafe class Il2CppDetourMethodPatcher : MethodPatcher
             originalNativeMethodInfo =
                 UnityVersionHandler.Wrap((Il2CppMethodInfo*)(IntPtr)methodField.GetValue(null));
             sharers = SharedBodyCheck.FindSharers(originalNativeMethodInfo.MethodPointer);
+            var callsThroughInterface = sharers != null && Il2CppInteropUtils.CallsThroughInterface(Original);
+            if (callsThroughInterface && VTableDetour.CanHook(originalNativeMethodInfo))
+            {
+                // The game only reaches these through a vtable, so nothing else sharing the body has to be hooked
+                hooksVTable = true;
+                sharers = null;
+            }
+
             if (sharers != null)
                 sharedBodyGuard = SharedBodyGuard.Create(Original, originalNativeMethodInfo.Pointer, sharers);
+
+            // Many of these are empty, and a detour on one would catch every empty method in the game
+            if (callsThroughInterface && sharers != null && sharedBodyGuard == null)
+            {
+                Logger.Instance.LogWarning(
+                    "{Method} shares its native body with {Count} other methods, so it can't be patched and the patch will not run. Patch a method with its own body instead",
+                    Original.FullDescription(), sharers.Count - 1);
+                sharers = null;
+                return;
+            }
 
             // Create a modified native MethodInfo struct, that will point towards the trampoline
             modifiedNativeMethodInfo = UnityVersionHandler.NewMethod();
@@ -152,7 +172,7 @@ internal unsafe class Il2CppDetourMethodPatcher : MethodPatcher
         if (nativeDetour != null)
         {
             // Point back to the original method before we unpatch
-            modifiedNativeMethodInfo.MethodPointer = originalNativeMethodInfo.MethodPointer;
+            modifiedNativeMethodInfo.MethodPointer = nativeDetour.Target;
             if (sharedBodyGuard != null)
                 sharedBodyGuard.Original = IntPtr.Zero;
             nativeDetour.Dispose();
@@ -179,8 +199,9 @@ internal unsafe class Il2CppDetourMethodPatcher : MethodPatcher
         var unmanagedDelegate = unmanagedTrampolineMethod.CreateDelegate(unmanagedDelegateType);
         DelegateCache.Add(unmanagedDelegate);
 
-        nativeDetour =
-            Il2CppInteropRuntime.Instance.DetourProvider.Create(originalNativeMethodInfo.MethodPointer, unmanagedDelegate);
+        nativeDetour = hooksVTable
+            ? new VTableDetour(originalNativeMethodInfo, unmanagedDelegate)
+            : Il2CppInteropRuntime.Instance.DetourProvider.Create(originalNativeMethodInfo.MethodPointer, unmanagedDelegate);
         nativeDetour.Apply();
         modifiedNativeMethodInfo.MethodPointer = nativeDetour.OriginalTrampoline;
         if (sharedBodyGuard != null)

@@ -45,6 +45,13 @@ public static class Il2CppInteropUtils
         return GetFieldInfoFromMethod(method, "NativeMethodInfoPtr_");
     }
 
+    // True for the explicit interface methods of classes that are not sealed
+    public static bool CallsThroughInterface(MethodBase method)
+    {
+        const string prefix = "NativeInterfaceMethodInfoPtr_";
+        return GetFieldInfoFromMethod(method, prefix)?.Name.StartsWith(prefix) == true;
+    }
+
     public static FieldInfo GetIl2CppFieldInfoPointerFieldForGeneratedFieldAccessor(MethodBase method)
     {
         return GetFieldInfoFromMethod(method, "NativeFieldInfoPtr_");

@@ -16,7 +16,8 @@ namespace Il2CppInterop.Generator.Passes.SPT;
 // A method with a single overload gets an extension method, so Harmony patches and reflection looking it up by name
 // stay unambiguous, and C# only tries extensions when no instance method applies. A method that is already overloaded
 // gets a real overload, which an unqualified call such as StartCoroutine inside a MonoBehaviour also finds, with a
-// lower overload resolution priority so null or an il2cpp argument still binds the original.
+// lower overload resolution priority so null or an il2cpp argument still binds the original. Next to a generic overload
+// such as AddDisposable<T>(T) the priority is higher, C# would pick that one with T as a type the game doesn't have.
 public static class PassSptArgumentExtensions
 {
     public static void DoPass(RewriteGlobalContext context)
@@ -50,7 +51,7 @@ public static class PassSptArgumentExtensions
                     // An interface never gains members, an overload there would have to be a default implementation
                     if (!type.IsInterface && overloaded.Contains(method.Name?.Value))
                     {
-                        var overload = TryCreateOverload(context, assemblyContext, module, typeContext, method);
+                        var overload = TryCreateOverload(context, assemblyContext, module, typeContext, method, originals);
                         if (overload == null)
                             continue;
 
@@ -122,9 +123,10 @@ public static class PassSptArgumentExtensions
     /// <param name="module">Module of the declaring type</param>
     /// <param name="typeContext">Declaring type</param>
     /// <param name="method">Instance method to forward to</param>
+    /// <param name="originals">Methods the type had before this pass</param>
     /// <returns>Overload not yet added to the type</returns>
     private static MethodDefinition? TryCreateOverload(RewriteGlobalContext context, AssemblyRewriteContext assemblyContext, ModuleDefinition module,
-        TypeRewriteContext typeContext, MethodDefinition method)
+        TypeRewriteContext typeContext, MethodDefinition method, List<MethodDefinition> originals)
     {
         var parameterTypes = new List<TypeSignature>();
         var conversions = new IMethodDescriptor[]?[method.Parameters.Count];
@@ -161,7 +163,7 @@ public static class PassSptArgumentExtensions
 
         for (var i = 0; i < method.Parameters.Count; i++)
             CopyParameter(method.Parameters[i].Definition, overload.Parameters[i].GetOrCreateDefinition(), module);
-        overload.CustomAttributes.Add(LowerPriority(module));
+        overload.CustomAttributes.Add(Priority(module, originals.Any(other => TakesAnyType(other, method, conversions)) ? 1 : -1));
 
         var type = typeContext.NewType;
         IMethodDefOrRef target = type.GenericParameters.Count == 0 ? method : typeContext.SelfSubstitutedRef.CreateMemberReference(method.Name!, method.Signature);
@@ -184,14 +186,33 @@ public static class PassSptArgumentExtensions
         return overload;
     }
 
-    // [OverloadResolutionPriority(-1)], named directly since the generator's own framework predates the attribute
-    private static CustomAttribute LowerPriority(ModuleDefinition module)
+    // Whether a generic overload has a bare T where the added overload takes a managed type
+    private static bool TakesAnyType(MethodDefinition other, MethodDefinition method, IMethodDescriptor[]?[] conversions)
+    {
+        if (!other.IsPublic || other.IsStatic || other.Name != method.Name || other.GenericParameters.Count == 0 || other.Parameters.Count != method.Parameters.Count)
+            return false;
+
+        var takesManaged = false;
+        for (var i = 0; i < conversions.Length; i++)
+        {
+            var parameterType = other.Parameters[i].ParameterType;
+            if (parameterType is GenericParameterSignature { ParameterType: GenericParameterType.Method })
+                takesManaged |= conversions[i] != null;
+            else if (parameterType.FullName != method.Parameters[i].ParameterType.FullName)
+                return false;
+        }
+
+        return takesManaged;
+    }
+
+    // [OverloadResolutionPriority], named directly since the generator's own framework predates the attribute
+    private static CustomAttribute Priority(ModuleDefinition module, int priority)
     {
         var scope = (IResolutionScope?)module.AssemblyReferences.FirstOrDefault(reference => reference.Name == "System.Runtime")
                     ?? ((TypeReference)module.ExtensionAttribute().ToTypeDefOrRef()).Scope!;
         var attribute = new TypeReference(module, scope, "System.Runtime.CompilerServices", "OverloadResolutionPriorityAttribute");
         var constructor = attribute.CreateMemberReference(".ctor", MethodSignature.CreateInstance(module.CorLibTypeFactory.Void, [module.CorLibTypeFactory.Int32]));
-        return new CustomAttribute(constructor, new CustomAttributeSignature(new CustomAttributeArgument(module.CorLibTypeFactory.Int32, -1)));
+        return new CustomAttribute(constructor, new CustomAttributeSignature(new CustomAttributeArgument(module.CorLibTypeFactory.Int32, priority)));
     }
 
     /// <summary>

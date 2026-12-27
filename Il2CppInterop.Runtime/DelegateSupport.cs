@@ -23,6 +23,8 @@ public static class DelegateSupport
 {
     private static readonly ConcurrentDictionary<MethodSignature, Type> ourDelegateTypes = new();
 
+    private static readonly ConcurrentDictionary<NativeSignature, Type> NativeDelegateTypes = new();
+
     private static readonly AssemblyBuilder AssemblyBuilder =
         AssemblyBuilder.DefineDynamicAssembly(new AssemblyName("Il2CppTrampolineDelegates"), AssemblyBuilderAccess.Run);
 
@@ -57,6 +59,13 @@ public static class DelegateSupport
         }, managedMethod);
     }
 
+    /// <summary>
+    ///     Get the cdecl delegate type for a native signature, methods with the same signature share one
+    /// </summary>
+    internal static Type GetOrCreateDelegateType(Type returnType, Type[] parameterTypes) =>
+        NativeDelegateTypes.GetOrAdd(new NativeSignature([returnType, .. parameterTypes]), static signature =>
+            CreateDelegateType("NativeDelegate_" + Interlocked.Increment(ref ourDelegateTypeCount), signature.Types[0], signature.Types[1..]));
+
     private static Type CreateDelegateType(MethodInfo managedMethodInner, MethodSignature signature, Type nativeReturnType, Type[] parameterTypes)
     {
         var typeName = "Il2CppToManagedDelegate_" + managedMethodInner.DeclaringType + "_" + signature.GetHashCode() + "_" +
@@ -64,7 +73,11 @@ public static class DelegateSupport
                        (signature.HasThis ? "HasThis" : "") +
                        (signature.HasReturnBuffer ? "ReturnBuffer" : "") +
                        (signature.ConstructedFromNative ? "FromNative" : "");
+        return CreateDelegateType(typeName, nativeReturnType, parameterTypes);
+    }
 
+    private static Type CreateDelegateType(string typeName, Type nativeReturnType, Type[] parameterTypes)
+    {
         var newType = ModuleBuilder.DefineType(typeName, TypeAttributes.Sealed | TypeAttributes.Public,
             typeof(MulticastDelegate));
         newType.SetCustomAttribute(new CustomAttributeBuilder(
@@ -599,6 +612,24 @@ public static class DelegateSupport
             MethodPointer = methodInfo.MethodPointer,
             NativeConstructor = IL2CPP.il2cpp_class_get_method_from_name(classTypePtr, ".ctor", 2),
         };
+    }
+
+    private readonly struct NativeSignature(Type[] types) : IEquatable<NativeSignature>
+    {
+        // The return type, then every parameter type
+        public Type[] Types => types;
+
+        public bool Equals(NativeSignature other) => types.AsSpan().SequenceEqual(other.Types);
+
+        public override bool Equals(object obj) => obj is NativeSignature other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            var hashCode = new HashCode();
+            foreach (var type in types)
+                hashCode.Add(type);
+            return hashCode.ToHashCode();
+        }
     }
 
     internal class MethodSignature : IEquatable<MethodSignature>

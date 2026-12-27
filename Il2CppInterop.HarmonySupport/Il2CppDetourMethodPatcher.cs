@@ -194,8 +194,8 @@ internal unsafe class Il2CppDetourMethodPatcher : MethodPatcher
         var unmanagedTrampolineMethod = GenerateNativeToManagedTrampoline(managedHookedMethod).Generate();
 
         // Apply a detour from the unmanaged implementation to the patched harmony method
-        var unmanagedDelegateType = DelegateTypeFactory.instance.CreateDelegateType(unmanagedTrampolineMethod,
-            CallingConvention.Cdecl);
+        var unmanagedDelegateType = DelegateSupport.GetOrCreateDelegateType(unmanagedTrampolineMethod.ReturnType,
+            unmanagedTrampolineMethod.GetParameters().Types());
 
         var unmanagedDelegate = unmanagedTrampolineMethod.CreateDelegate(unmanagedDelegateType);
         DelegateCache.Add(unmanagedDelegate);

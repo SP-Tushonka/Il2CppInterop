@@ -99,8 +99,10 @@ public static class UnstripTranslator
         var managedConstructor = instanceConstructor && managedType;
         var classConstructor = instanceConstructor && !managedConstructor;
         LastFailure = "object allocation, neither the class nor its base exists in il2cpp";
-        var chainedConstructor = classConstructor ? FindChainedConstructor(original, target, globalContext, imports) : null;
-        if (classConstructor && chainedConstructor == null && !EmitObjectAllocation(target, globalContext, imports))
+        // See UnstripEnginePointers, the object is there already when a constructor was restored as a method
+        var allocates = classConstructor && target.IsConstructor;
+        var chainedConstructor = allocates ? FindChainedConstructor(original, target, globalContext, imports) : null;
+        if (allocates && chainedConstructor == null && !EmitObjectAllocation(target, globalContext, imports))
             return false;
 
         foreach (var local in localVariableMap)
@@ -418,6 +420,19 @@ public static class UnstripTranslator
                         return false;
 
                     instructionMap.Add(bodyInstruction, chainInstruction);
+                    continue;
+                }
+
+                if (bodyInstruction.OpCode.Code == CilCode.Newobj && UnstripEnginePointers.IsPointerConstructor(methodArg) &&
+                    Pass80UnstripMethods.ResolveTypeInNewAssemblies(globalContext, methodArg.DeclaringType!.ToTypeSignature(), imports) is { } created &&
+                    created.Resolve() is { } createdDefinition && TryGetIl2CppContext(createdDefinition, globalContext) is { } createdContext &&
+                    createdContext.ComputedTypeSpecifics != TypeRewriteContext.TypeSpecifics.BlittableStruct)
+                {
+                    var newObject = EmitEnginePointerObject(target.CilMethodBody, methodArg, created, createdContext, globalContext, imports);
+                    if (newObject == null)
+                        return false;
+
+                    instructionMap.Add(bodyInstruction, newObject);
                     continue;
                 }
 
@@ -1018,6 +1033,38 @@ public static class UnstripTranslator
         return true;
     }
 
+    // Turns new T(enginePointer) into a new il2cpp object with Unity's own constructor run on it
+    private static CilInstruction? EmitEnginePointerObject(CilMethodBody body, IMethodDescriptor constructor, TypeSignature type,
+        TypeRewriteContext context, RewriteGlobalContext globalContext, RuntimeAssemblyReferences imports)
+    {
+        if (context.ComputedTypeSpecifics != TypeRewriteContext.TypeSpecifics.ReferenceType || type is GenericInstanceTypeSignature)
+            return null;
+
+        var module = imports.Module;
+        var initializer = UnstripEnginePointers.FindInitializer(context);
+        if (initializer == null && !UnstripEnginePointers.IsInGame(context))
+            return null;
+
+        var store = new GenericInstanceTypeSignature(imports.Il2CppClassPointerStore.ToTypeDefOrRef(), imports.Il2CppClassPointerStore.IsValueType(), [type]);
+        var enginePointer = new CilLocalVariable(module.IntPtr());
+        body.LocalVariables.Add(enginePointer);
+
+        var instructions = body.Instructions;
+        var first = instructions.Add(OpCodes.Stloc, enginePointer);
+        instructions.Add(OpCodes.Ldsfld, module.DefaultImporter.ImportField(
+            ReferenceCreator.CreateFieldReference("NativeClassPtr", module.IntPtr(), store.ToTypeDefOrRef())));
+        instructions.Add(OpCodes.Call, imports.IL2CPP_il2cpp_object_new.Value);
+        instructions.Add(OpCodes.Newobj, module.DefaultImporter.ImportMethod(
+            ReferenceCreator.CreateInstanceMethodReference(".ctor", module.Void(), type.ToTypeDefOrRef(), module.IntPtr())));
+        instructions.Add(OpCodes.Dup);
+        instructions.Add(OpCodes.Ldloc, enginePointer);
+        if (initializer != null)
+            instructions.Add(OpCodes.Call, module.DefaultImporter.ImportMethod(initializer));
+        else if (EmitNativeConstructorCall(body, constructor, globalContext, imports) == null)
+            return null;
+        return first;
+    }
+
     private static bool LoadObjectFromReference(CilMethodBody body, CilInstruction producer, CilInstructionCollection instructions)
     {
         if (!WrappedStructs.TryGetAddressUse(body, producer, out var use))
@@ -1067,7 +1114,10 @@ public static class UnstripTranslator
         var baseDefinition = baseType?.Resolve();
         var baseContext = baseDefinition == null ? null : TryGetIl2CppContext(baseDefinition, globalContext);
         var unityConstructor = constructor.Resolve();
-        if (baseType == null || baseContext == null || unityConstructor == null || baseContext.TryGetMethodByUnityAssemblyMethod(unityConstructor) == null)
+        if (baseType == null || baseContext == null || unityConstructor == null)
+            return null;
+        if (baseContext.TryGetMethodByUnityAssemblyMethod(unityConstructor) == null &&
+            !(UnstripEnginePointers.IsPointerConstructor(unityConstructor) && UnstripEnginePointers.IsInGame(baseContext)))
             return null;
 
         // The signature is written against the type's own generic parameters, so it is instantiated with its arguments first

@@ -88,8 +88,17 @@ public static class Pass80UnstripMethods
                         continue;
                     }
 
+                    // Every wrapper's (IntPtr) constructor takes an il2cpp object. Unity's own one takes an engine pointer,
+                    // so it comes back as a method the translator calls on the new object
+                    if (processedType.ComputedTypeSpecifics == TypeRewriteContext.TypeSpecifics.ReferenceType && processedType.OriginalType != null
+                        && UnstripEnginePointers.IsPointerConstructor(unityMethod) && !UnstripEnginePointers.IsInGame(processedType))
+                    {
+                        newMethod.Name = UnstripEnginePointers.InitializerName;
+                        newMethod.Attributes &= ~(MethodAttributes.SpecialName | MethodAttributes.RuntimeSpecialName);
+                    }
+
                     // A stripped constructor can map onto the signature of one the wrapper already has, such as the pointer constructor
-                    if (unityMethod.IsConstructor && processedType.NewType.Methods.Any(existing => existing.IsConstructor && !existing.IsStatic
+                    if (newMethod.IsConstructor && processedType.NewType.Methods.Any(existing => existing.IsConstructor && !existing.IsStatic
                         && existing.Signature!.ParameterTypes.SequenceEqual(newMethod.Signature!.ParameterTypes, SignatureComparer.Default)))
                     {
                         methodsIgnored++;

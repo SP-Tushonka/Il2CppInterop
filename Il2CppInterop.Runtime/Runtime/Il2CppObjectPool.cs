@@ -13,7 +13,7 @@ public static class Il2CppObjectPool
 
     private static readonly ConcurrentDictionary<IntPtr, WeakReference<Il2CppObjectBase>> s_cache = new();
 
-    // Wrappers that lost their slot to a better one while still alive, still counted when the engine unloads assets
+    // Wrappers that lost their slot or could not be cached while still alive, still counted when the engine unloads assets
     private static readonly ConcurrentDictionary<WeakReference<Il2CppObjectBase>, IntPtr> s_displaced = new();
 
     // Non-zero native class pointer per wrapper type, read once via reflection so Register does not compile an expression per type
@@ -42,7 +42,10 @@ public static class Il2CppObjectPool
             return;
 
         if (!CanCache(wrapper))
+        {
+            TrackUnpooled(wrapper, ptr);
             return;
+        }
 
         var entry = new WeakReference<Il2CppObjectBase>(wrapper);
         s_cache[ptr] = entry;
@@ -86,13 +89,16 @@ public static class Il2CppObjectPool
             if (cachedObject is T cachedObjectT) return cachedObjectT;
             var replacement = Create<T>(ptr, ownClass, out var mostDerived);
             // A class wrapper is worth more in the cache than an interface proxy of the same object
-            if (!mostDerived && typeof(T).IsInterface) return replacement;
+            if (!mostDerived && typeof(T).IsInterface)
+            {
+                TrackUnpooled(Unsafe.As<T, Il2CppObjectBase>(ref replacement), ptr);
+                return replacement;
+            }
             return Cache(ptr, ownClass, replacement, mostDerived);
         }
 
-        // Other wrappers already tried Register when taking their handle; ValueType skips Register
         var created = Create<T>(ptr, ownClass, out var createdMostDerived);
-        return created is Il2CppSystem.ValueType ? Cache(ptr, ownClass, created, createdMostDerived) : created;
+        return Cache(ptr, ownClass, created, createdMostDerived);
     }
 
     // For wrappers the pool cannot construct itself, such as arrays of a generic element type. A Get overload would
@@ -104,10 +110,10 @@ public static class Il2CppObjectPool
         if (s_cache.TryGetValue(ptr, out var reference) && reference.TryGetTarget(out var cachedObject))
         {
             if (cachedObject is T cachedObjectT) return cachedObjectT;
-            return Cache(ptr, IL2CPP.il2cpp_object_get_class(ptr), create(ptr), false);
         }
 
-        return create(ptr);
+        var created = create(ptr);
+        return created.poolEntry != null ? created : Cache(ptr, IL2CPP.il2cpp_object_get_class(ptr), created, false);
     }
 
     // The wrapper of the object's own class when the generated assemblies have one that fits T, so is and as see the
@@ -128,7 +134,10 @@ public static class Il2CppObjectPool
             return newObj;
 
         if (!mostDerived && !CanCache<T>(ownClass))
+        {
+            TrackUnpooled(il2CppObjectBase, ptr);
             return newObj;
+        }
 
         var entry = new WeakReference<Il2CppObjectBase>(il2CppObjectBase);
         if (s_cache.TryGetValue(ptr, out var displaced) && displaced.TryGetTarget(out _))
@@ -136,6 +145,16 @@ public static class Il2CppObjectPool
         s_cache[ptr] = entry;
         il2CppObjectBase.poolEntry = entry;
         return newObj;
+    }
+
+    private static void TrackUnpooled(Il2CppObjectBase wrapper, IntPtr ptr)
+    {
+        if (wrapper.poolEntry != null)
+            return;
+
+        var entry = new WeakReference<Il2CppObjectBase>(wrapper);
+        s_displaced[entry] = ptr;
+        wrapper.poolEntry = entry;
     }
 
     // A detour on shared generic code can wrap an object in an unrelated class

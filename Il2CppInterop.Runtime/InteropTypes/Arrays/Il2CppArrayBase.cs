@@ -2,7 +2,8 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
-using System.Linq.Expressions;
+using System.Reflection;
+using System.Runtime.CompilerServices;
 using Il2CppInterop.Runtime.Runtime;
 
 namespace Il2CppInterop.Runtime.InteropTypes.Arrays;
@@ -32,6 +33,32 @@ public abstract class Il2CppArrayBase : Il2CppObjectBase, IEnumerable
         if ((uint)index >= (uint)Length)
             throw new ArgumentOutOfRangeException(nameof(index),
                 "Array index may not be negative or above length of the array");
+    }
+
+    private static readonly MethodInfo s_isReferenceOrContainsReferences =
+        typeof(RuntimeHelpers).GetMethod(nameof(RuntimeHelpers.IsReferenceOrContainsReferences))!;
+
+    private static bool IsReferenceOrContainsReferences(Type type)
+    {
+        return (bool)s_isReferenceOrContainsReferences.MakeGenericMethod(type).Invoke(null, null)!;
+    }
+
+    internal static Type? TryGetConcreteArrayType(Type elementType)
+    {
+        if (elementType == typeof(string))
+            return typeof(Il2CppStringArray);
+        if (elementType.IsValueType)
+        {
+            if (Nullable.GetUnderlyingType(elementType) != null || IsReferenceOrContainsReferences(elementType))
+                return null;
+
+            return typeof(Il2CppStructArray<>).MakeGenericType(elementType);
+        }
+
+        if (typeof(Il2CppObjectBase).IsAssignableFrom(elementType) || elementType.IsInterface)
+            return typeof(Il2CppReferenceArray<>).MakeGenericType(elementType);
+
+        return null;
     }
 }
 public abstract class Il2CppArrayBase<T> : Il2CppArrayBase, IList<T>, IReadOnlyList<T>
@@ -124,7 +151,6 @@ public abstract class Il2CppArrayBase<T> : Il2CppArrayBase, IList<T>, IReadOnlyL
 
         Il2CppClassPointerStore.SetNativeClassPointer(ownType, targetClassType);
         Il2CppClassPointerStore.SetNativeClassPointer(typeof(Il2CppArrayBase<T>), targetClassType);
-        Il2CppClassPointerStore<Il2CppArrayBase<T>>.CreatedTypeRedirect = ownType;
     }
 
     [return: NotNullIfNotNull(nameof(il2CppArray))]
@@ -143,34 +169,7 @@ public abstract class Il2CppArrayBase<T> : Il2CppArrayBase, IList<T>, IReadOnlyL
         if (pointer == IntPtr.Zero) return null;
 
         // A fresh wrapper per read took a GC handle and a finalizer each time, about two microseconds
-        return Il2CppObjectPool.GetOrCreate(pointer, GenericArrayFactory.Create);
-    }
-
-    // The array types constrain T in ways this class cannot, so their constructor is compiled once per T
-    private static class GenericArrayFactory
-    {
-        public static readonly Func<IntPtr, Il2CppArrayBase<T>> Create = Build();
-
-        private static Func<IntPtr, Il2CppArrayBase<T>> Build()
-        {
-            if (typeof(T) == typeof(string))
-                return pointer => (Il2CppArrayBase<T>)(object)new Il2CppStringArray(pointer);
-
-            Type arrayType;
-            if (typeof(T).IsValueType)
-                arrayType = typeof(Il2CppStructArray<>).MakeGenericType(typeof(T));
-            else if (typeof(Il2CppObjectBase).IsAssignableFrom(typeof(T)) || typeof(T).IsInterface)
-                arrayType = typeof(Il2CppReferenceArray<>).MakeGenericType(typeof(T));
-            else
-                return _ => throw new ArgumentException(
-                    $"{typeof(T)} is not a value type, not a string and not an IL2CPP object; it can't be used in IL2CPP arrays");
-
-            var pointerParameter = Expression.Parameter(typeof(IntPtr));
-            var constructor = arrayType.GetConstructor([typeof(IntPtr)])!;
-            return Expression.Lambda<Func<IntPtr, Il2CppArrayBase<T>>>(
-                Expression.Convert(Expression.New(constructor, pointerParameter), typeof(Il2CppArrayBase<T>)),
-                pointerParameter).Compile();
-        }
+        return Il2CppObjectPool.GetOrCreate(pointer, InitializerStore<Il2CppArrayBase<T>>.Initializer);
     }
 
     private class IndexEnumerator : IEnumerator<T>

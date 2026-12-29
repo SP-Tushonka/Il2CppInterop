@@ -168,6 +168,10 @@ public partial class Il2CppObjectBase : IIl2CppObjectBase
             var type = Il2CppClassPointerStore<T>.CreatedTypeRedirect ?? typeof(T);
             if (type.IsInterface)
                 type = InterfaceProxyType(type);
+            // Invalid array element types and non-generic Il2CppArrayBase stay abstract because CreatedTypeRedirect is null
+            else if (typeof(Il2CppArrayBase).IsAssignableFrom(type) && type.IsAbstract)
+                throw new ArgumentException(
+                    $"{type} cannot be instantiated; IL2CPP arrays require an unmanaged value type, string, or IL2CPP object element type");
 
             var dynamicMethod = new DynamicMethod($"Initializer<{typeof(T).AssemblyQualifiedName}>", type, _intPtrTypeArray);
             dynamicMethod.DefineParameter(0, ParameterAttributes.None, "pointer");

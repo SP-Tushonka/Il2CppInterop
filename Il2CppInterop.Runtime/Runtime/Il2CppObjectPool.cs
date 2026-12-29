@@ -16,6 +16,9 @@ public static class Il2CppObjectPool
     // Wrappers that lost their slot to a better one while still alive, still counted when the engine unloads assets
     private static readonly ConcurrentDictionary<WeakReference<Il2CppObjectBase>, IntPtr> s_displaced = new();
 
+    // Non-zero native class pointer per wrapper type, read once via reflection so Register does not compile an expression per type
+    private static readonly ConcurrentDictionary<Type, IntPtr> s_wrapperClasses = new();
+
     // A finalizer can run after a newer wrapper took the slot, so it only removes the entry it put there
     internal static void Remove(IntPtr ptr, WeakReference<Il2CppObjectBase> entry)
     {
@@ -36,6 +39,9 @@ public static class Il2CppObjectPool
             return;
 
         if (s_cache.TryGetValue(ptr, out var reference) && reference.TryGetTarget(out _))
+            return;
+
+        if (!CanCache(wrapper))
             return;
 
         var entry = new WeakReference<Il2CppObjectBase>(wrapper);
@@ -81,10 +87,12 @@ public static class Il2CppObjectPool
             var replacement = Create<T>(ptr, ownClass, out var mostDerived);
             // A class wrapper is worth more in the cache than an interface proxy of the same object
             if (!mostDerived && typeof(T).IsInterface) return replacement;
-            return Cache(ptr, replacement);
+            return Cache(ptr, ownClass, replacement, mostDerived);
         }
 
-        return Cache(ptr, Create<T>(ptr, ownClass, out _));
+        // Other wrappers already tried Register when taking their handle; ValueType skips Register
+        var created = Create<T>(ptr, ownClass, out var createdMostDerived);
+        return created is Il2CppSystem.ValueType ? Cache(ptr, ownClass, created, createdMostDerived) : created;
     }
 
     // For wrappers the pool cannot construct itself, such as arrays of a generic element type. A Get overload would
@@ -96,9 +104,10 @@ public static class Il2CppObjectPool
         if (s_cache.TryGetValue(ptr, out var reference) && reference.TryGetTarget(out var cachedObject))
         {
             if (cachedObject is T cachedObjectT) return cachedObjectT;
+            return Cache(ptr, IL2CPP.il2cpp_object_get_class(ptr), create(ptr), false);
         }
 
-        return Cache(ptr, create(ptr));
+        return create(ptr);
     }
 
     // The wrapper of the object's own class when the generated assemblies have one that fits T, so is and as see the
@@ -110,12 +119,15 @@ public static class Il2CppObjectPool
         return mostDerived ? (T)(object)Il2CppWrapperTypes.Create(type!, ptr) : Il2CppObjectBase.InitializerStore<T>.Initializer(ptr);
     }
 
-    private static T Cache<T>(IntPtr ptr, T newObj)
+    private static T Cache<T>(IntPtr ptr, IntPtr ownClass, T newObj, bool mostDerived)
     {
         var il2CppObjectBase = Unsafe.As<T, Il2CppObjectBase>(ref newObj);
 
         // A wrapper registers itself when it takes its handle, an empty slot is filled then
         if (il2CppObjectBase.poolEntry != null)
+            return newObj;
+
+        if (!mostDerived && !CanCache<T>(ownClass))
             return newObj;
 
         var entry = new WeakReference<Il2CppObjectBase>(il2CppObjectBase);
@@ -124,5 +136,38 @@ public static class Il2CppObjectPool
         s_cache[ptr] = entry;
         il2CppObjectBase.poolEntry = entry;
         return newObj;
+    }
+
+    // A detour on shared generic code can wrap an object in an unrelated class
+    private static bool CanCache(Il2CppObjectBase wrapper)
+    {
+        var wrapperType = wrapper.GetType();
+        if (wrapperType == typeof(Object) || wrapperType == typeof(Il2CppObjectBase))
+            return true;
+
+        var wrapperClass = WrapperClassOf(wrapperType);
+        if (wrapperClass == IntPtr.Zero)
+            return true;
+
+        var ownClass = wrapper.ObjectClass;
+        return wrapperClass == ownClass || IL2CPP.il2cpp_class_is_assignable_from(wrapperClass, ownClass);
+    }
+
+    private static bool CanCache<T>(IntPtr ownClass)
+    {
+        var wrapperClass = Il2CppClassPointerStore<T>.NativeClassPtr;
+        return wrapperClass == IntPtr.Zero || wrapperClass == ownClass || IL2CPP.il2cpp_class_is_assignable_from(wrapperClass, ownClass);
+    }
+
+    private static IntPtr WrapperClassOf(Type wrapperType)
+    {
+        if (s_wrapperClasses.TryGetValue(wrapperType, out var wrapperClass))
+            return wrapperClass;
+
+        wrapperClass = (IntPtr)typeof(Il2CppClassPointerStore<>).MakeGenericType(wrapperType)
+            .GetField(nameof(Il2CppClassPointerStore<int>.NativeClassPtr))!.GetValue(null)!;
+        if (wrapperClass != IntPtr.Zero)
+            s_wrapperClasses[wrapperType] = wrapperClass;
+        return wrapperClass;
     }
 }

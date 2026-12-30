@@ -5,6 +5,7 @@ using System.Linq.Expressions;
 using System.Runtime.CompilerServices;
 using Il2CppInterop.Common.Attributes;
 using Il2CppInterop.Runtime.Attributes;
+using Il2CppInterop.Runtime.InteropTypes.Arrays;
 using String = Il2CppSystem.String;
 using Void = Il2CppSystem.Void;
 
@@ -88,9 +89,34 @@ public static class Il2CppClassPointerStore<T>
         return exception;
     }
 
+    private static void InitializeArrayBase(Type elementType)
+    {
+        var concreteArrayType = Il2CppArrayBase.TryGetConcreteArrayType(elementType);
+        if (concreteArrayType == null)
+            return;
+
+        // Set redirect before checking elementPtr so custom unmanaged structs can still wrap via AsSpan()
+        CreatedTypeRedirect = concreteArrayType;
+        var elementPtr = Il2CppClassPointerStore.GetNativeClassPointer(elementType);
+        if (elementPtr == IntPtr.Zero)
+        {
+            Injection.ClassInjector.RegisterOnFirstUse(elementType);
+            elementPtr = Il2CppClassPointerStore.GetNativeClassPointer(elementType);
+        }
+
+        if (elementPtr != IntPtr.Zero)
+            NativeClassPtr = IL2CPP.il2cpp_array_class_get(elementPtr, 1);
+    }
+
     static Il2CppClassPointerStore()
     {
         var targetType = typeof(T);
+        if (targetType.IsGenericType && targetType.GetGenericTypeDefinition() == typeof(Il2CppArrayBase<>))
+        {
+            InitializeArrayBase(targetType.GetGenericArguments()[0]);
+            return;
+        }
+
         if (!targetType.IsEnum)
         {
             try

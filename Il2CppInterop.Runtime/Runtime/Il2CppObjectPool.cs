@@ -101,8 +101,8 @@ public static class Il2CppObjectPool
         return Cache(ptr, ownClass, created, createdMostDerived);
     }
 
-    // For wrappers the pool cannot construct itself, such as arrays of a generic element type. A Get overload would
-    // make every by name lookup of Get ambiguous, and Harmony support and the trampolines find it by name.
+    // Fast path for array wrappers that skips il2cpp_object_get_class on cache hits and Il2CppWrapperTypes.Resolve.
+    // A Get overload would make every by name lookup of Get ambiguous, and Harmony support and the trampolines find it by name.
     internal static T GetOrCreate<T>(IntPtr ptr, Func<IntPtr, T> create) where T : Il2CppObjectBase
     {
         if (DisableCaching) return create(ptr);
